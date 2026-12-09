@@ -11,8 +11,8 @@ summary: >-
 fit: >-
   Mill suits someone who keeps their plan in skift and wants ready work delivered without starting
   or watching each session. It needs Linux with systemd, PostgreSQL, skift, and Claude Code. It is
-  built for one operator on machines they own. It is early: it runs on its author's machine, and the
-  host setup for its sandbox is not packaged yet.
+  built for one operator on machines they own. It is early: it is in use, and the host setup for its
+  sandbox is not packaged yet.
 facts:
   - Built in Go
   - Runs on Linux
