@@ -1407,12 +1407,7 @@ whatever account started the session, and the store maps that uid.
 
 ### Into thicket's agent provisioning
 
-A thicket agent is an account on a host, declared in thicket's roster —
-[`agents.yaml`](https://github.com/ivy/thicket) at the repository root, whose
-schema is `packages/roster/src/schema.ts`. That file is what an operator
-edits, and it fixes the two things that decide whether mill's tools are
-reachable: `user`, the unix account whose uid the role map must name, and
-`workspaces`, the directories a conversation binds to.
+A thicket agent is an account on a host, declared in thicket's roster — [`agents.yaml`](https://github.com/steading-ai/thicket/blob/main/agents.yaml) at the repository root, whose schema is `packages/roster/src/schema.ts`. That file is what an operator edits, and it fixes the two things that decide whether mill's tools are reachable: `user`, the unix account whose uid the role map must name, and `workspaces`, the directories a conversation binds to.
 
 The roster has no field for a plugin. Thicket's executor passes the SDK its
 own toolbelt server and leaves `settingSources` unset, so a session loads the

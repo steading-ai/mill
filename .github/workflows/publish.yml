@@ -2,7 +2,7 @@
 # main, build the staged tree `make stage-<arch>` (Makefile) produces for
 # each architecture, image it with packaging/Containerfile, and push a
 # multi-arch manifest to ghcr.io/steading-ai/mill so a consuming
-# repository's CI (steading#6's browser suite) can pull mill and its
+# repository's CI (console#6's browser suite) can pull mill and its
 # sidecar with nothing but its own GITHUB_TOKEN. docs/publishing.md
 # records the image name, the tag scheme, and the one-time access grant a
 # person makes in the package's own settings.

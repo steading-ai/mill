@@ -5,13 +5,7 @@ repository reads it without a credential of its own.
 
 ## Why an image, and not a release asset
 
-Release assets on a private repository need a credential to fetch; GHCR is
-the one place on GitHub where another repository's workflow can read with
-nothing but its own `GITHUB_TOKEN` — a package grants a repository Actions
-access with the read role, and that grant is enough. steading#6's browser
-suite starts a real `skift serve` and `mill serve` in its own CI and needs both
-binaries this way, so mill publishes what it builds as an image and
-steading pulls it.
+Release assets on a private repository need a credential to fetch; GHCR is the one place on GitHub where another repository's workflow can read with nothing but its own `GITHUB_TOKEN` — a package grants a repository Actions access with the read role, and that grant is enough. [console#6](https://github.com/steading-ai/console/pull/6)'s browser suite starts a real `skift serve` and `mill serve` in its own CI and needs both binaries this way, so mill publishes what it builds as an image and console, the web UI's repository, pulls it.
 
 ## Image and tags
 
@@ -40,11 +34,4 @@ it chooses; nothing in the image itself starts a service.
 
 ## The one-time access grant
 
-Publishing the image is not the same as a consuming repository being able
-to read it: a person grants that once, by hand, in the package's own GitHub
-settings — this is a settings page, not an API, so it cannot be part of the
-workflow. On `ghcr.io/steading-ai/mill`'s package page: **Package settings
-→ Manage Actions access → Add repository**, naming the consuming repository
-(steading) with the **Read** role. Once granted, that repository's own
-`GITHUB_TOKEN` can `docker login ghcr.io` and pull the image in its own
-workflow, with no secret shared between the two repositories.
+Publishing the image is not the same as a consuming repository being able to read it: a person grants that once, by hand, in the package's own GitHub settings — this is a settings page, not an API, so it cannot be part of the workflow. On `ghcr.io/steading-ai/mill`'s package page: **Package settings → Manage Actions access → Add repository**, naming the consuming repository (`steading-ai/console`) with the **Read** role. Once granted, that repository's own `GITHUB_TOKEN` can `docker login ghcr.io` and pull the image in its own workflow, with no secret shared between the two repositories.

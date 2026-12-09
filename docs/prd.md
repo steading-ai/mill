@@ -8,7 +8,7 @@
 
 ## 1. Problem
 
-> I discuss some things with a thicket agent, they put tickets into skift, and they're immediately worked on and delivered — *running*. Without that, I might as well just use Claude Code directly.
+> You talk something through with a thicket agent, it puts tickets into skift, and they're immediately worked on and delivered — *running*. Without that, you might as well just use Claude Code directly.
 
 Every other layer of the factory exists. Thicket makes agents reachable; skift holds the plan and computes what is ready; homestead runs it all. Nothing consumes a ready node and turns it into a running change without a human starting it, scoping it, and babysitting it. The backlog is growing faster than it drains.
 
@@ -50,7 +50,7 @@ The mill is **just a workflow runner**, scoped the way skift was scoped to just 
 
 - **Plan, decompose, or prioritize.** Skift holds the plan. If a node needs decomposition, the workflow files child nodes in skift and stops; it does not decide what runs next.
 - **Hold a backlog.** No local queue, no shadow state of what is ready. `skift ready` is the truth.
-- **Sandbox.** It hands each step a workspace handle; what enforces isolation behind that handle is homestead's job. (It is designed so that sandboxing can be added without rewriting — see §6.8.)
+- **Sandbox.** It hands each step a workspace handle; what enforces isolation behind that handle belongs to [croft](https://github.com/steading-ai/wiki/blob/main/pages/croft.md), Steading's sandbox runtime, which doesn't exist yet. Until it does, mill's `machine` workspace gives each run its own systemd-nspawn machine behind the same handle ([docs/sandbox.md](sandbox.md), [ADR-018](adrs/018-a-runs-sandbox-is-a-systemd-nspawn-machine.md), §6.8).
 
 - **Converse.** No chat surface, no personas. Questions and approvals become skift gates that thicket carries to a human.
 - **Be a general workflow engine.** It runs software-delivery workflows for one operator. Not Airflow, not Temporal, not a DAG scheduler for arbitrary jobs.

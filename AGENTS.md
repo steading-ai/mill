@@ -64,7 +64,8 @@ compose.yaml          PostgreSQL for local development; .env.example seeds .env
 - **How the pieces fit** — `docs/architecture.md`: two faces, the request path, the harness adapter, the workspace socket, identity, failure.
 - **The store and the resume algorithm** — `docs/ledger.md`. The pseudocode there is the specification of the run loop.
 - **Where this is going** — `docs/roadmap.md`. O0 is the walking skeleton; everything past it is parked there with its provenance.
-- **The contract mill consumes** — skift's `docs/domain-model.md`, checked out on this host under `~/src/github.com/steading-ai/skift`.
+- **The contract mill consumes** — skift's `docs/domain-model.md`, in [steading-ai/skift](https://github.com/steading-ai/skift). The specs look for a checkout of it at `~/src/github.com/steading-ai/skift`, or wherever `MILL_SKIFT_REPO` points.
+- **Where mill sits in Steading** — [its page in Steading's wiki](https://github.com/steading-ai/wiki/blob/main/pages/mill.md), which also owns [contributing](https://github.com/steading-ai/wiki/blob/main/pages/contributing.md) and [governance](https://github.com/steading-ai/wiki/blob/main/pages/governance.md). The wiki wins on what Steading and its components are called and how they relate; `docs/` wins on how mill behaves.
 - **The sandbox a run works in** — `docs/sandbox.md`: the machine, its image and `mill.toml`, caches and eviction, network and the credential gateway, privilege, reconciliation, what the host provides. `docs/sandbox-scenarios.md` is its behaviour; ADR-018 its decision.
 - **The tools an operator has** — `docs/tools.md`: what each read tool answers, what `doctor` probes, `cache` and `image`, and how a session reaches them over `mill mcp`.
 - **How to run the acceptance suite** — `docs/runbook.md`: what it needs, what it leaves behind, how to clean up.
