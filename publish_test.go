@@ -58,14 +58,14 @@ var _ = Describe("The publish workflow", Label("unit"), func() {
 	})
 
 	It("pushes the full commit SHA and main, for the image packaging/Containerfile builds", func() {
-		Expect(text).To(ContainSubstring("ghcr.io/steading-ai/mill:${{ github.sha }}"))
+		Expect(text).To(ContainSubstring(`ghcr.io/steading-ai/mill:"$REVISION"`))
+		Expect(text).To(ContainSubstring("REVISION: ${{ github.sha }}"))
 		Expect(text).To(ContainSubstring("ghcr.io/steading-ai/mill:main"))
 		Expect(text).To(ContainSubstring("--file packaging/Containerfile"))
 	})
 
-	It("stages the same tree make package builds from, for each architecture", func() {
-		Expect(text).To(MatchRegexp(`make stage-"\$arch"`))
-		Expect(text).To(ContainSubstring("amd64"))
-		Expect(text).To(ContainSubstring("arm64"))
+	It("images the tree make image-tree builds for each architecture, in one multi-arch build", func() {
+		Expect(text).To(ContainSubstring("make image-tree-amd64 image-tree-arm64"))
+		Expect(text).To(ContainSubstring("--platform linux/amd64,linux/arm64"))
 	})
 })

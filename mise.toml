@@ -20,6 +20,8 @@ nfpm = "2.47.0"
 # make release: the archives, their SBOMs and checksums (.goreleaser.yaml).
 goreleaser = "2.20.3"
 syft = "1.57.2"
+# The release workflow tags the image it pushed by digest.
+crane = "0.22.1"
 
 [env]
 _.python.venv = { path = "harness/.venv", create = true }

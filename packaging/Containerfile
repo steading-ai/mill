@@ -1,33 +1,62 @@
-# The image .github/workflows/publish.yml pushes to
-# ghcr.io/steading-ai/mill on every push to main: a distribution of files,
-# not a service definition. A consuming CI (steading#6's browser suite)
-# copies the binary and the sidecar out of it — `podman create` + `podman
-# cp`, or `oras` — or runs it directly, as it chooses. docs/publishing.md
-# records the image name, its tags, and the one-time access grant a
-# consumer needs.
+# The mill image: the binary, the sidecar, the workflows and the rate
+# table, on a base that already carries node and git, which a worker runs
+# the sidecar with and clones with. One file builds both images:
 #
-# Built from this checkout, not from source inside the image: `make
-# stage-<arch>` (Makefile) must already have populated dist/stage/ with the
-# binary, cross-compiled with CGO_ENABLED=0 and stamped with this build's
-# VERSION, and the sidecar's production node_modules for the target
-# architecture. workflows/ is copied straight from the checkout, the same
-# tree packaging/nfpm.yaml installs into an rpm's own
-# /usr/share/mill/workflows.
+#   - the release image, which .github/workflows/release-image.yml builds
+#     from a release's linux archives, pushes by digest and attests, and
+#     which a release's docker-compose.yaml runs;
+#   - the main-branch image, which .github/workflows/publish.yml pushes
+#     on every push to main, and which another repository's CI copies
+#     files out of (docs/publishing.md).
 #
-# scratch: the binary carries no C dependency and the sidecar is only ever
-# read as files by a consumer's own node, never executed here, so nothing
-# in this image ever needs a libc, a shell, or coreutils.
-FROM scratch
+# Both are built from dist/image/<arch>, which `make image-tree-<arch>`
+# fills from source and `make release-image-tree-<arch>` from a release
+# archive, so VERSION and LDFLAGS are computed in exactly one place and the
+# release image holds the very bytes its archives do. TARGETARCH is set by
+# buildx per platform during a multi-arch build; nothing here runs a
+# command, so no emulation is needed to assemble an arm64 image on an
+# amd64 builder. docs/adrs/019-releases.md says why the base is not
+# scratch.
+#
+# node 24, the major mise.toml pins, on Debian, whose image carries git.
+# Pinned to the multi-arch index digest.
+FROM docker.io/library/node:24.22.1-trixie@sha256:f1e034976f948cf212ef1f659c12e5dd58ac7eab947831813e81a62401ca38be
+
+ARG TARGETARCH
+
+# The paths docs/publishing.md promises the main-branch image's consumer,
+# and the rate table where the binary looks for it by default. The modes
+# come from the tree, which keeps the sidecar's native command executable.
+COPY --chown=0:0 dist/image/${TARGETARCH}/mill /usr/local/bin/mill
+COPY --chown=0:0 dist/image/${TARGETARCH}/sidecar /usr/local/libexec/mill/sidecar
+COPY --chown=0:0 dist/image/${TARGETARCH}/workflows /usr/local/share/mill/workflows
+COPY --chown=0:0 dist/image/${TARGETARCH}/rates.yaml /usr/share/mill/rates.yaml
+
+# /var/lib/mill holds a worker's workspaces and logs, /run/mill its
+# socket. There is no RUN to make them with, so both are copied from
+# packaging/rootfs, where a .gitkeep stands in each because git does not
+# track an empty directory; --exclude leaves it out of the image. A new
+# volume mounted over either starts out with that owner and mode:
+# https://docs.docker.com/engine/storage/volumes/#populate-a-volume-using-a-container
+COPY --chown=65532:65532 --chmod=0750 --exclude=**/.gitkeep packaging/rootfs/var/lib/mill/ /var/lib/mill/
+COPY --chown=65532:65532 --chmod=0750 --exclude=**/.gitkeep packaging/rootfs/run/mill/ /run/mill/
+
+# The sidecar a session spawns is the installed one, wherever the run's
+# checkout is; git and node read HOME, and the uid has no passwd entry to
+# give one.
+ENV MILL_SIDECAR=/usr/local/libexec/mill/sidecar/dist/main.js \
+    HOME=/var/lib/mill
+
+# The uid skift's image runs as. A mill that shares skift's socket volume
+# is then the principal skift's first bootstrap creates, which is what
+# mill is meant to be: the operator's (docs/domain-model.md §Principal).
+USER 65532:65532
+
+# The base's entrypoint is node's own wrapper. Without one, a command
+# names its binary, as `podman run <image> mill version` does.
+ENTRYPOINT []
+CMD ["mill"]
 
 ARG REVISION
 LABEL org.opencontainers.image.source=https://github.com/steading-ai/mill
 LABEL org.opencontainers.image.revision=${REVISION}
-
-# No shell exists to put mill on a PATH at runtime, so the image sets one
-# in its config instead; podman run <image> mill version, as a consumer
-# would type it, resolves through this.
-ENV PATH=/usr/local/bin
-
-COPY dist/stage/mill /usr/local/bin/mill
-COPY dist/stage/sidecar /usr/local/libexec/mill/sidecar
-COPY workflows /usr/local/share/mill/workflows

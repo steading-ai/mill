@@ -1,11 +1,11 @@
-# Publishes mill as an image: on every push to
-# main, build the staged tree `make stage-<arch>` (Makefile) produces for
-# each architecture, image it with packaging/Containerfile, and push a
-# multi-arch manifest to ghcr.io/steading-ai/mill so a consuming
-# repository's CI (console#6's browser suite) can pull mill and its
-# sidecar with nothing but its own GITHUB_TOKEN. docs/publishing.md
-# records the image name, the tag scheme, and the one-time access grant a
-# person makes in the package's own settings.
+# Publishes the main-branch image: on every push to main, build the tree
+# `make image-tree-<arch>` (Makefile) produces for each architecture, image
+# both with packaging/Containerfile in one multi-arch build, and push it to
+# ghcr.io/steading-ai/mill so a consuming repository's CI (console#6's
+# browser suite) can pull mill and its sidecar with nothing but its own
+# GITHUB_TOKEN. docs/publishing.md records the image name, the tag scheme,
+# and the one-time access grant a person makes in the package's own
+# settings. A release's image is release-image.yml's, not this one.
 #
 # Not a check: it runs on push to main only, never on a pull request, and
 # authenticates with GITHUB_TOKEN alone — no other secret.
@@ -19,9 +19,16 @@ permissions:
   contents: read
   packages: write
 
+# A later push supersedes an earlier one's image; the tags it moves are
+# the later commit's anyway.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -29,6 +36,7 @@ jobs:
           # falls back to a placeholder instead of the series a local
           # build would report for the same commit.
           fetch-depth: 0
+          persist-credentials: false
 
       # Installs the same Go, Node and pnpm mise.toml pins everywhere else,
       # and puts their shims on PATH for every step after this one.
@@ -48,6 +56,11 @@ jobs:
           path: ~/.local/share/pnpm/store
           key: pnpm-${{ hashFiles('sidecar/pnpm-lock.yaml') }}
 
+      # Both architectures' trees, side by side under dist/image, one after
+      # the other because they share the staging tree they are built in.
+      - name: Build each architecture's tree
+        run: make image-tree-amd64 image-tree-arm64
+
       # buildkitd pushes to ghcr.io with its own image's trust store, so the
       # image is pinned to one whose ca-certificates no longer trusts the
       # eMudhra intermediates of CVE-2026-111943.
@@ -61,31 +74,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Both architectures share one staging tree in turn, the same way
-      # `make package` builds both rpms — stage one, build and push its
-      # image under a per-architecture tag, then move to the next. Each
-      # image needs only `COPY`, so nothing here executes target-arch code
-      # and no QEMU setup is needed.
-      - name: Build and push each architecture
+      # The image only copies files, so nothing here executes target-arch
+      # code and no QEMU setup is needed. The tags are the two a consumer
+      # pulls: the full commit SHA, and main.
+      - name: Build and push the multi-arch image
+        env:
+          REVISION: ${{ github.sha }}
         run: |
-          set -euo pipefail
-          for arch in amd64 arm64; do
-            make stage-"$arch"
-            docker buildx build \
-              --platform linux/"$arch" \
-              --build-arg REVISION=${{ github.sha }} \
-              --file packaging/Containerfile \
-              --tag ghcr.io/steading-ai/mill:${{ github.sha }}-"$arch" \
-              --push \
-              .
-          done
-
-      # Combines the two per-architecture images above into the tags a
-      # consumer actually pulls: the full commit SHA, and main.
-      - name: Assemble and push the multi-arch manifest
-        run: |
-          docker buildx imagetools create \
-            --tag ghcr.io/steading-ai/mill:${{ github.sha }} \
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --build-arg REVISION="$REVISION" \
+            --file packaging/Containerfile \
+            --tag ghcr.io/steading-ai/mill:"$REVISION" \
             --tag ghcr.io/steading-ai/mill:main \
-            ghcr.io/steading-ai/mill:${{ github.sha }}-amd64 \
-            ghcr.io/steading-ai/mill:${{ github.sha }}-arm64
+            --push \
+            .

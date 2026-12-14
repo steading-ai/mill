@@ -52,7 +52,7 @@ COMPOSE := podman compose
 # Silence podman's "executing external compose provider" banner.
 export PODMAN_COMPOSE_WARNING_LOGS = false
 
-.PHONY: all build version check test test-unit test-db test-acceptance lint lint-contract check-breaking check-generated typecheck-ts generate sidecar-deps sidecar-build package release clean db-up db-down db-reset db-migrate
+.PHONY: all build version check test test-unit test-db test-acceptance lint lint-contract check-breaking check-generated typecheck-ts generate sidecar-deps sidecar-build package release image-tags clean db-up db-down db-reset db-migrate
 
 all: build
 
@@ -268,12 +268,57 @@ release: $(foreach platform,$(RELEASE_PLATFORMS),sidecar-$(platform))
 	cd $(RELEASE_DIR) && $(SHA256SUM) mill-*.rpm >> SHA256SUMS
 
 # A release's linux archive for one architecture, unpacked into dist/stage
-# where the rpm and packaging/Containerfile read a staged tree from. The
-# archive is the one dist/release holds for VERSION.
+# where the rpm reads a staged tree from. The archive is the one
+# dist/release holds for VERSION.
 unpack-%:
 	rm -rf $(STAGE)
 	mkdir -p $(STAGE)
 	tar -xzf $(RELEASE_DIR)/mill_$(VERSION)_linux_$*.tar.gz -C $(STAGE)
+
+# What packaging/Containerfile copies for one architecture, in
+# dist/image/<arch>: built from source for the main-branch image
+# (image-tree-%), or unpacked from the release's own linux archive for the
+# release image (release-image-tree-%), so that image holds the bytes the
+# release attests. Both architectures sit side by side, so one buildx run
+# builds the multi-arch image.
+image-tree-%: stage-%
+	rm -rf $(DIST)/image/$*
+	mkdir -p $(DIST)/image
+	cp -R $(STAGE) $(DIST)/image/$*
+
+release-image-tree-%:
+	rm -rf $(DIST)/image/$*
+	mkdir -p $(DIST)/image/$*
+	tar -xzf $(RELEASE_DIR)/mill_$(VERSION)_linux_$*.tar.gz -C $(DIST)/image/$*
+
+# The image tags a release of VERSION sets, one per line, given the v*
+# tags in the repository. Always the version itself, which never moves,
+# and edge unless a later version is tagged, so edge only moves forward.
+# A release is a plain X.Y.Z. Any other version, such as one with a
+# pre-release part or the build metadata every development build has, is
+# not a release: the target fails and prints no tag. stable, latest and
+# X.Y move on pkgs.stead.ing's promotion, which no release does
+# (docs/adrs/019-releases.md).
+#
+# The tags are read from git, so they must have been fetched: without
+# them every release would move edge.
+image-tags:
+	@tags=$$(git tag --list 'v*') || exit 1; \
+	printf '%s\n' "$$tags" | awk -v version='$(VERSION)' ' \
+	  BEGIN { \
+	    release = version ~ /^[0-9]+\.[0-9]+\.[0-9]+$$/; \
+	    split(version, v, "."); major = v[1] + 0; minor = v[2] + 0; patch = v[3] + 0; \
+	    if (release) print version \
+	  } \
+	  release && /^v[0-9]+\.[0-9]+\.[0-9]+$$/ { \
+	    split(substr($$0, 2), t, "."); a = t[1] + 0; b = t[2] + 0; c = t[3] + 0; \
+	    if (a > major || (a == major && (b > minor || (b == minor && c > patch)))) later = 1 \
+	  } \
+	  END { \
+	    if (!release) { \
+	      print "image-tags: " version " is not a release version, which is a plain X.Y.Z" > "/dev/stderr"; exit 1 \
+	    } else if (!later) print "edge" \
+	  }'
 
 clean:
 	rm -f $(BINARY)
