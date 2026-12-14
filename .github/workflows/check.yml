@@ -1,0 +1,117 @@
+# Checks every pull request and every push to main: the gate the
+# pre-commit hook applies locally, every spec it leaves out for speed, and
+# the contract report. It runs on Blacksmith runners, as skift's check
+# does; release.yml and publish.yml deliberately do not. See docs/ci.md.
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# The runner ships podman without its API socket, and Docker with one.
+# testcontainers reads DOCKER_HOST, so the database specs use the runner's
+# Docker; the image specs call the podman CLI, which needs no socket.
+env:
+  DOCKER_HOST: unix:///var/run/docker.sock
+  # A database spec that cannot start its fixture fails here instead of
+  # skipping, because a skipped spec in CI is not a passed one.
+  MILL_REQUIRE_FIXTURES: "1"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check
+    runs-on: blacksmith-8vcpu-ubuntu-2604
+    timeout-minutes: 45
+    steps:
+      - uses: useblacksmith/checkout@v1.8.3
+        with:
+          # Full history: the Makefile's VERSION reads tags, and the
+          # contract report compares against main.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # What a job would otherwise fetch again each run, kept on disks that
+      # outlive it. The Go build cache is not among them: Blacksmith serves
+      # that itself. https://docs.blacksmith.sh/blacksmith-caching/dependencies-sticky-disks
+      - uses: useblacksmith/stickydisk@v1.8.0
+        with:
+          key: ${{ github.repository }}-mise
+          path: ~/.local/share/mise
+      - uses: useblacksmith/stickydisk@v1.8.0
+        with:
+          key: ${{ github.repository }}-pnpm
+          path: ~/.local/share/pnpm/store
+      - uses: useblacksmith/stickydisk@v1.8.0
+        with:
+          key: ${{ github.repository }}-golangci-lint
+          path: ~/.cache/golangci-lint
+
+      # Every tool comes from mise.toml, at the version a developer runs.
+      # The tools are on a sticky disk, so the action caches nothing itself.
+      - uses: jdx/mise-action@v5.6.0
+        with:
+          cache: false
+
+      # The run loop's specs start a real `skift serve` with skift's own
+      # migrations, from a checkout (internal/testsupport/skift.go). It is
+      # the skift go.mod pins, so the service the specs talk to is the one
+      # whose client mill vendors.
+      - name: Resolve the skift go.mod pins
+        id: skift
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(go list -m -f '{{.Version}}' github.com/steading-ai/skift)"
+          # A pseudo-version ends in twelve hex digits of the commit, which
+          # the API widens to the full SHA checkout needs; a tag is its own
+          # ref.
+          ref="${version##*-}"
+          if [[ "$ref" =~ ^[0-9a-f]{12}$ ]]; then
+            ref="$(gh api "repos/steading-ai/skift/commits/$ref" --jq .sha)"
+          else
+            ref="$version"
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - uses: useblacksmith/checkout@v1.8.3
+        with:
+          repository: steading-ai/skift
+          ref: ${{ steps.skift.outputs.ref }}
+          path: .skift
+          persist-credentials: false
+
+      # Out of the workspace once built, so neither lint nor the root
+      # specs, which copy the tree, ever see a second module in it.
+      - name: Build skift
+        run: |
+          mv .skift "$RUNNER_TEMP/skift"
+          cd "$RUNNER_TEMP/skift"
+          go build -trimpath -o skift ./cmd/skift
+
+      # The package specs read an rpm's payload with bsdtar.
+      - name: Install bsdtar
+        run: command -v bsdtar || { sudo apt-get update -q && sudo apt-get install -y -q libarchive-tools; }
+
+      - run: make lint
+
+      - name: make test
+        env:
+          MILL_SKIFT_REPO: ${{ runner.temp }}/skift
+        run: make test
+
+      # What this tree's contract would break for a client generated from
+      # main: a report, never a gate (proto/README.md). The checkout has
+      # main only as a remote branch, and the report reads a local one.
+      - name: Contract report
+        continue-on-error: true
+        run: |
+          git rev-parse --verify -q refs/heads/main >/dev/null || git branch main origin/main
+          make lint-contract
