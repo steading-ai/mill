@@ -63,7 +63,7 @@ jobs:
       # The run loop's specs start a real `skift serve` with skift's own
       # migrations, from a checkout (internal/testsupport/skift.go). It is
       # the skift go.mod pins, so the service the specs talk to is the one
-      # whose client mill vendors.
+      # whose client mill imports.
       - name: Resolve the skift go.mod pins
         id: skift
         env:

@@ -6,12 +6,11 @@ code in `gen/` and `sidecar/gen`, and `make generate` writes it. See
 `docs/architecture.md` for what each contract carries.
 
 The contract mill consumes, `skift.v1`, is not here. Mill imports skift's
-own generated Go package, `github.com/steading-ai/skift/gen/skift/v1`, and
-carries it under `vendor/` with `go mod vendor`, so a build inside a machine
-fetches nothing and the client mill calls with is the one skift generated
-for itself. Skift has no tagged release, so `go.mod` pins a commit; moving it
-is `go get github.com/steading-ai/skift@<commit>` followed by `go mod vendor`,
-and the vendored tree is committed with it.
+own generated Go package, `github.com/steading-ai/skift/gen/skift/v1`, as an
+ordinary module dependency, so the client mill calls with is the one skift
+generated for itself. `go.mod` pins a commit; moving it is
+`go get github.com/steading-ai/skift@<commit>`, with the `go.mod` and
+`go.sum` changes it makes committed together.
 
 ## When a breaking change is allowed
 

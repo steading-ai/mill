@@ -304,7 +304,7 @@ var _ = Describe("The skift client", Label(testsupport.DBLabel), func() {
 			Expect(projects[0].GetCreatedAt()).NotTo(BeNil(), "the age a sweep measures from is on every project")
 
 			Expect(f.mill.DeleteProject(ctx, "mill-acceptance-x-0badcafe")).To(MatchError(errors.ErrUnsupported),
-				"the vendored contract has no project delete")
+				"the pinned contract has no project delete")
 
 			archived, err := f.mill.ArchiveProject(ctx, "mill-acceptance-x-0badcafe")
 			Expect(err).NotTo(HaveOccurred())

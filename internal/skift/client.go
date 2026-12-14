@@ -2,8 +2,8 @@
 // only place in the mill that talks to the work graph.
 //
 // The generated client is skift's own — the skift.v1 package is imported
-// from skift's module and vendored — so nothing here re-describes the
-// wire. What it adds is the discipline docs/domain-model.md §Principal puts on mill and skift
+// from skift's module, at the commit go.mod pins — so nothing here
+// re-describes the wire. What it adds is the discipline docs/domain-model.md §Principal puts on mill and skift
 // does not enforce, because mill runs as the operator's `user` principal and
 // skift applies no gate veto to a user:
 //

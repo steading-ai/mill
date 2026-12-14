@@ -18,8 +18,8 @@ import (
 
 // maxCommentBytes mirrors skift's internal/domain.MaxCommentBytes at the
 // commit mill's go.mod pins (internal/run/limits_test.go catches drift):
-// not importable from here, since internal/domain is skift's own and not
-// vendored, and not necessarily what a checkout's working tree currently
+// not importable from here, since internal/domain is internal to skift's
+// module, and not necessarily what a checkout's working tree currently
 // has, since skift's own ceiling has moved since mill's pin.
 const maxCommentBytes = 64 << 10
 
