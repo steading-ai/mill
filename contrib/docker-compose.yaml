@@ -1,0 +1,173 @@
+# mill, the skift it works from, and a PostgreSQL for each, from released
+# images.
+#
+# This file is for trying mill and setting it up quickly with Docker or
+# Podman, not a production deployment: copy it and adapt it to your host.
+# Renovate moves the images below as new releases come out. A new
+# PostgreSQL major cannot open the data directory of the one before it, so
+# a stack started from an earlier copy keeps the PostgreSQL it was started
+# with until you carry its volumes across, with pg_upgrade or a dump and
+# restore.
+#
+# Put the variables this file reads in an env file and start the stack:
+#
+#   docker compose --env-file mill.env up -d
+#
+# contrib/mill.env.example in the repository is a template with a comment
+# on each variable. MILL_IMAGE is required when this file comes from the
+# repository; the copy attached to a release names that release's image
+# itself, pinned by digest.
+#
+# mill reaches skift over skift's unix socket, which the two share through
+# the skift-run volume. skift identifies a socket caller by its uid, and
+# both images run as 65532, so mill acts as the principal skift's first
+# bootstrap creates for that uid, which is what mill is meant to be: the
+# operator's (docs/domain-model.md §Principal). Create it once, after the
+# first start, naming your organization:
+#
+#   docker compose --env-file mill.env run --rm skift \
+#     skift admin bootstrap 65532 <organization>
+#
+# then create a project with the repository mill delivers to, and work for
+# it, with `docker compose exec skift skift ...`. mill works the project
+# MILL_PROJECT names.
+#
+# A session reaches the model through mill's credential gateway, inside the
+# mill container, and the forge through the worker: neither credential is
+# ever in a session's environment (docs/sandbox.md §Credentials). Both are
+# secrets, files in the container that only mill's uid reads.
+#
+# `docker compose --env-file mill.env exec mill mill doctor` says what is
+# missing. Its signing probe fails until the first run makes mill's commit
+# signing key; add the public key it then names to the repository's
+# allowed_signers (docs/tools.md §doctor).
+name: mill
+
+services:
+  skift-postgres:
+    # Pinned to the multi-arch index digest.
+    image: docker.io/library/postgres:18@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6
+    environment:
+      POSTGRES_USER: skift
+      POSTGRES_PASSWORD: ${SKIFT_POSTGRES_PASSWORD:?set SKIFT_POSTGRES_PASSWORD in the env file}
+      POSTGRES_DB: skift
+    volumes:
+      - skift-pgdata:/var/lib/postgresql
+    healthcheck:
+      # Over TCP on purpose: during first-run initialisation the server listens
+      # only on its Unix socket, and a socket probe would report ready too early.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U skift -d skift"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+    restart: unless-stopped
+
+  skift:
+    # skift's release, pinned to its digest.
+    image: ghcr.io/steading-ai/skift:0.5.3@sha256:de340ea3e7355e088600e5022555f1d1038013b3d350735b0ec90645d10a1afb
+    # The image has no entrypoint: the command names the binary.
+    command: ["skift", "serve"]
+    environment:
+      DATABASE_URL: postgres://skift:${SKIFT_POSTGRES_PASSWORD}@skift-postgres:5432/skift?sslmode=disable
+    volumes:
+      - skift-run:/run/skift
+      - skift-state:/var/lib/skift
+    depends_on:
+      skift-postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  mill-postgres:
+    # Pinned to the multi-arch index digest.
+    image: docker.io/library/postgres:18@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6
+    environment:
+      POSTGRES_USER: mill
+      POSTGRES_PASSWORD: ${MILL_POSTGRES_PASSWORD:?set MILL_POSTGRES_PASSWORD in the env file}
+      POSTGRES_DB: mill
+    volumes:
+      - mill-pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U mill -d mill"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+    restart: unless-stopped
+
+  mill:
+    image: ${MILL_IMAGE:?set MILL_IMAGE in the env file to the mill image to run}
+    # The worker in the service. Its settings are the file below, where
+    # every command reads them, so `docker compose exec mill mill doctor`
+    # probes what the service runs with.
+    command: ["mill", "serve", "--work"]
+    configs:
+      - source: mill-config
+        target: /etc/mill/config.yaml
+    environment:
+      DATABASE_URL: postgres://mill:${MILL_POSTGRES_PASSWORD}@mill-postgres:5432/mill?sslmode=disable
+      # The forge token, read from the credential directory as a systemd
+      # unit's LoadCredential would hand it over.
+      CREDENTIALS_DIRECTORY: /run/mill-secrets
+    secrets:
+      - source: claude-oauth
+        target: /run/mill-secrets/claude-oauth
+        uid: "65532"
+        gid: "65532"
+        mode: 0400
+      - source: forge-token
+        target: /run/mill-secrets/forge-token
+        uid: "65532"
+        gid: "65532"
+        mode: 0400
+    volumes:
+      - skift-run:/run/skift
+      - mill-run:/run/mill
+      - mill-state:/var/lib/mill
+    depends_on:
+      mill-postgres:
+        condition: service_healthy
+      skift:
+        condition: service_started
+    restart: unless-stopped
+
+# The settings every mill command in the container reads, as the rpm's
+# /etc/mill/config.yaml is on a host (docs/tools.md). The local workspace
+# backend: each run is a clone under /var/lib/mill. Every path is one the
+# image installs or one of the volumes above. A session's sidecar gets a
+# named floor of the environment and never the worker's own (env_mode),
+# and reaches the model through the gateway, on the container's loopback.
+configs:
+  mill-config:
+    content: |
+      socket: /run/mill/mill.sock
+      skift-socket: /run/skift/skift.sock
+      project: [${MILL_PROJECT:?set MILL_PROJECT in the env file to the skift project mill works}]
+      forge: ${MILL_FORGE:-github}
+      workflows-root: /usr/local/share/mill/workflows
+      workflow-dir: /usr/local/share/mill/workflows/quick-fix
+      workspace: local
+      workspace-dir: /var/lib/mill/workspaces
+      log-dir: /var/lib/mill/logs
+      env_mode: strict
+      gateway: true
+      gateway-listen: 127.0.0.1:8080
+      model-credential-file: /run/mill-secrets/claude-oauth
+
+# Each secret's value comes from the env file, and compose writes it into
+# the container under /run/secrets, readable there and in no process's
+# environment. A secret read from a file on the host would be a bind mount,
+# which SELinux refuses a container on a host such as Fedora.
+secrets:
+  claude-oauth:
+    environment: MILL_CLAUDE_OAUTH
+  forge-token:
+    environment: MILL_FORGE_TOKEN
+
+volumes:
+  skift-pgdata:
+  skift-run:
+  skift-state:
+  mill-pgdata:
+  mill-run:
+  mill-state:

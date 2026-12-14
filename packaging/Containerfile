@@ -32,8 +32,9 @@ COPY --chown=0:0 dist/image/${TARGETARCH}/sidecar /usr/local/libexec/mill/sideca
 COPY --chown=0:0 dist/image/${TARGETARCH}/workflows /usr/local/share/mill/workflows
 COPY --chown=0:0 dist/image/${TARGETARCH}/rates.yaml /usr/share/mill/rates.yaml
 
-# /var/lib/mill holds a worker's workspaces and logs, /run/mill its
-# socket. There is no RUN to make them with, so both are copied from
+# /var/lib/mill holds a worker's workspaces and logs, made here so a
+# fresh container's `mill doctor` finds both, and /run/mill holds its
+# socket. There is no RUN to make them with, so all are copied from
 # packaging/rootfs, where a .gitkeep stands in each because git does not
 # track an empty directory; --exclude leaves it out of the image. A new
 # volume mounted over either starts out with that owner and mode:

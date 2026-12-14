@@ -52,7 +52,7 @@ COMPOSE := podman compose
 # Silence podman's "executing external compose provider" banner.
 export PODMAN_COMPOSE_WARNING_LOGS = false
 
-.PHONY: all build version check test test-unit test-db test-acceptance lint lint-contract check-breaking check-generated typecheck-ts generate sidecar-deps sidecar-build package release image-tags clean db-up db-down db-reset db-migrate
+.PHONY: all build version check test test-unit test-db test-acceptance lint lint-contract check-breaking check-generated typecheck-ts generate sidecar-deps sidecar-build package release image-tags FORCE clean db-up db-down db-reset db-migrate
 
 all: build
 
@@ -290,6 +290,26 @@ release-image-tree-%:
 	rm -rf $(DIST)/image/$*
 	mkdir -p $(DIST)/image/$*
 	tar -xzf $(RELEASE_DIR)/mill_$(VERSION)_linux_$*.tar.gz -C $(DIST)/image/$*
+
+# The compose file a release carries: contrib/docker-compose.yaml with the
+# mill service's image line naming IMAGE, the released image as
+# <version>@sha256:<digest>, and every other line as it is. IMAGE is known
+# only once the image has been pushed, so this is not part of `make
+# release`, which also empties the directory: render it afterwards.
+# FORCE, because a file left by an earlier IMAGE is not this one's.
+$(RELEASE_DIR)/docker-compose.yaml: IMAGE ?=
+$(RELEASE_DIR)/docker-compose.yaml: contrib/docker-compose.yaml FORCE
+	@printf '%s\n' '$(IMAGE)' | \
+	  grep -Eqx 'ghcr\.io/steading-ai/mill:[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?@sha256:[0-9a-f]{64}' || \
+	  { echo "$@: IMAGE must be ghcr.io/steading-ai/mill:<version>@sha256:<64 hex>, not '$(IMAGE)'" >&2; exit 1; }
+	@mkdir -p $(@D)
+	@awk -v image='$(IMAGE)' ' \
+	  /^ *image: *[$$][{]MILL_IMAGE/ { sub(/image:.*/, "image: " image); pinned++ } \
+	  { print } \
+	  END { if (pinned != 1) { print "$@: $< has " (pinned + 0) " image lines reading MILL_IMAGE, not one" > "/dev/stderr"; exit 1 } }' \
+	  $< > $@ || { rm -f $@; exit 1; }
+
+FORCE:
 
 # The image tags a release of VERSION sets, one per line, given the v*
 # tags in the repository. Always the version itself, which never moves,
