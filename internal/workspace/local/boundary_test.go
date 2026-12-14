@@ -34,17 +34,61 @@ func capture(execer workspace.Execer, command workspace.Command) string {
 	return strings.TrimSpace(string(out))
 }
 
+// requireUserScope skips the spec unless this account can run a systemd
+// --user scope with the bus variables the workspace's own probe uses, which
+// is when a workspace chooses scope mode.
+func requireUserScope(ctx context.Context) {
+	GinkgoHelper()
+	env := map[string]string{}
+	for _, name := range []string{"DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"} {
+		if value, ok := os.LookupEnv(name); ok {
+			env[name] = value
+		}
+	}
+	probe := workspace.Spawner{Floor: workspace.Floor(os.Environ())}
+	proc, err := probe.Exec(ctx, workspace.Command{Path: "systemd-run", Env: env,
+		Args: []string{"--user", "--scope", "--collect", "--unit=mill-spec-probe-" + strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36), "--", "true"}})
+	if err != nil {
+		Skip("systemd-run: " + err.Error())
+	}
+	_ = proc.Stdin.Close()
+	_, _ = io.Copy(io.Discard, proc.Stdout)
+	_, _ = io.Copy(io.Discard, proc.Stderr)
+	if proc.Wait().Status != 0 {
+		Skip("no usable systemd --user session in this spec environment")
+	}
+}
+
+// startUntilStopped starts a command through execer that announces itself
+// and then runs until something stops it, and returns its process once it
+// has announced.
+func startUntilStopped(ctx context.Context, execer workspace.Execer) *workspace.Process {
+	GinkgoHelper()
+	process, err := execer.Exec(ctx, workspace.Command{
+		Path: "/bin/sh",
+		Args: []string{"-c", `echo ready
+while :; do sleep 0.1; done`},
+	})
+	Expect(err).NotTo(HaveOccurred())
+	ready := make([]byte, 6)
+	Expect(io.ReadFull(process.Stdout, ready)).To(Equal(6))
+	Expect(string(ready)).To(Equal("ready\n"))
+	return process
+}
+
 var _ = Describe("The local workspace's step boundary", Label("unit"), func() {
 	var (
-		root string
-		from string
-		ws   *local.Workspace
+		root    string
+		from    string
+		spec    workspace.Spec
+		options local.Options
+		ws      *local.Workspace
 	)
 
 	BeforeEach(func(ctx context.Context) {
 		root = filepath.Join(GinkgoT().TempDir(), "workspaces")
 		from = origin()
-		ws = local.New(local.Options{
+		options = local.Options{
 			Root:     root,
 			Origin:   from,
 			Identity: "mill@example.test",
@@ -52,8 +96,12 @@ var _ = Describe("The local workspace's step boundary", Label("unit"), func() {
 			// Short enough that a group-mode EndStep's SIGTERM-grace-SIGKILL
 			// does not make every spec here wait out the 5s default.
 			Grace: 50 * time.Millisecond,
-		})
-		_, err := ws.Create(ctx, workspace.Spec{RunID: "run-01", NodeRef: "mill#12", Origin: from})
+		}
+		ws = local.New(options)
+		// A run id of its own per spec, as a ULID is per run: a step's
+		// scopes are named for it, and specs run in parallel processes.
+		spec = workspace.Spec{RunID: "run-" + strconv.Itoa(GinkgoParallelProcess()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36), NodeRef: "mill#12", Origin: from}
+		_, err := ws.Create(ctx, spec)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func(ctx context.Context) { Expect(ws.Destroy(ctx)).To(Succeed()) })
 	})
@@ -86,6 +134,20 @@ var _ = Describe("The local workspace's step boundary", Label("unit"), func() {
 		})
 		Expect(out).To(Equal(tmp + "|kept"))
 
+		// The environment the caller built and the step's two additions. In
+		// scope mode, nothing systemd-run needed to reach the account's bus
+		// is left behind; systemd adds only its own INVOCATION_ID.
+		seen := strings.Fields(capture(ws.SessionExec(), workspace.Command{
+			Path: "/bin/sh", Args: []string{"-c", `env | cut -d= -f1`},
+			Env:      map[string]string{"CALLER_OWN_VAR": "kept", "PATH": os.Getenv("PATH")},
+			ClearEnv: true,
+		}))
+		Expect(seen).To(ContainElements("CALLER_OWN_VAR", "PATH", "TMPDIR"))
+		Expect(seen).NotTo(ContainElements("DBUS_SESSION_BUS_ADDRESS"))
+		Expect(seen).NotTo(ContainElements("XDG_RUNTIME_DIR"))
+		floor := strings.Fields(capture(ws, workspace.Command{Path: "/bin/sh", Args: []string{"-c", `env | cut -d= -f1`}}))
+		Expect(floor).NotTo(ContainElements("DBUS_SESSION_BUS_ADDRESS"))
+
 		Expect(ws.EndStep(ctx, 1, true)).To(Succeed())
 		Expect(tmp).NotTo(BeADirectory())
 	})
@@ -105,6 +167,27 @@ var _ = Describe("The local workspace's step boundary", Label("unit"), func() {
 		again := capture(ws, workspace.Command{Path: "/bin/sh", Args: []string{"-c", `printf %s "$TMPDIR"`}})
 		Expect(again).To(Equal(tmp))
 		Expect(marker).NotTo(BeAnExistingFile())
+	})
+
+	It("ends what a crashed worker's attempt at a step left running, when a resumed worker begins that step again", func(ctx context.Context) {
+		requireUserScope(ctx)
+
+		By("given a step whose command is still running in its scope when its worker dies")
+		Expect(ws.BeginStep(ctx, 1)).To(Succeed())
+		crashed := startUntilStopped(ctx, ws.SessionExec())
+
+		By("when a resumed worker attaches to the run and begins the same step")
+		resumed := local.New(options)
+		_, err := resumed.Attach(ctx, spec)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(resumed.BeginStep(ctx, 1)).To(Succeed())
+
+		By("then the crashed attempt's command has stopped, and the new attempt runs")
+		_, _ = io.Copy(io.Discard, crashed.Stdout)
+		_, _ = io.Copy(io.Discard, crashed.Stderr)
+		Expect(crashed.Wait().Status).NotTo(BeZero())
+		Expect(capture(resumed, workspace.Command{Path: "/bin/sh", Args: []string{"-c", "echo again"}})).To(Equal("again"))
+		Expect(resumed.EndStep(ctx, 1, true)).To(Succeed())
 	})
 
 	It("ends every process a step's session started, including what it backgrounded, when the step ends", func(ctx context.Context) {
@@ -138,25 +221,15 @@ while :; do sleep 0.1; done`},
 	})
 
 	It("reaches a grandchild that detached into a session of its own, when this account has a systemd --user session", func(ctx context.Context) {
-		probeUnit := "mill-spec-probe-" + strconv.Itoa(os.Getpid())
-		probe := workspace.Spawner{}
-		proc, err := probe.Exec(ctx, workspace.Command{Path: "systemd-run",
-			Args: []string{"--user", "--scope", "--collect", "--unit=" + probeUnit, "--", "true"}})
-		if err != nil {
-			Skip("systemd-run: " + err.Error())
-		}
-		_ = proc.Stdin.Close()
-		_, _ = io.Copy(io.Discard, proc.Stdout)
-		_, _ = io.Copy(io.Discard, proc.Stderr)
-		if proc.Wait().Status != 0 {
-			Skip("no usable systemd --user session in this spec environment")
-		}
+		requireUserScope(ctx)
 
 		Expect(ws.BeginStep(ctx, 1)).To(Succeed())
 		pidFile := filepath.Join(GinkgoT().TempDir(), "child.pid")
+		// The grandchild's output goes nowhere, so the step's own stdout
+		// closes when the step's shell exits, as a daemon's would.
 		process, err := ws.SessionExec().Exec(ctx, workspace.Command{
 			Path: "/bin/sh",
-			Args: []string{"-c", `setsid sleep 600 & echo $! > ` + pidFile + `
+			Args: []string{"-c", `setsid sleep 600 >/dev/null 2>&1 & echo $! > ` + pidFile + `
 echo ready`},
 		})
 		Expect(err).NotTo(HaveOccurred())

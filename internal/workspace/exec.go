@@ -67,6 +67,13 @@ type Command struct {
 //	                 points it inside the runtime directory
 //	TZ               timestamps in commits and logs match the host's
 //	XDG_RUNTIME_DIR  the sidecar's own sockets and the SDK's IPC live there
+//
+// DBUS_SESSION_BUS_ADDRESS is not on it: the account's bus is the mill's to
+// manage its own units with, not a step's. In scope mode the local
+// workspace gives systemd-run the bus variables it needs to create a step's
+// scope, and env(1) removes any the command was not given before it starts
+// (internal/workspace/local/boundary.go, wrapScope). The probe that chooses
+// scope mode uses the same variables, so it finds what a step will get.
 var FloorNames = []string{
 	"HOME",
 	"LANG",

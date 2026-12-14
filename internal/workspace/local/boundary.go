@@ -2,12 +2,15 @@ package local
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,15 +47,15 @@ const (
 // against it so EndStep can reap it without the caller remembering
 // anything.
 type stepState struct {
-	name string // "mill-<runID>-<ordinal>", unique across the host
-	dir  string // the step's directory under the run's, holding bin
-	tmp  string // TMPDIR every command in the step gets
-	bin  string // PATH-prepended directory holding the podman/docker shims
+	name    string // "mill-<runID>-<ordinal>", unique across the host
+	attempt string // random, unique to this BeginStep; part of every scope's name
+	dir     string // the step's directory under the run's, holding bin
+	tmp     string // TMPDIR every command in the step gets
+	bin     string // PATH-prepended directory holding the podman/docker shims
 
 	mu        sync.Mutex
 	processes []*workspace.Process // killModeGroup
-	scopes    []string             // killModeScope, unit names
-	counter   int                  // per-step scope unit-name suffix
+	counter   int                  // killModeScope, per-attempt unit-name suffix
 }
 
 // grace is the workspace's configured grace window, or [DefaultGrace].
@@ -81,12 +84,17 @@ func stepTmp(runID string, ordinal int) string {
 }
 
 // BeginStep implements workspace.StepBoundary: it names the step, gives it
-// a fresh scratch directory (removing any stale one of the same name — a
-// worker that crashed mid-step and resumes starts its ordinal count over at
-// 1, since local does not implement workspace.StepResumer, so BeginStep
+// a fresh scratch directory, and probes once per workspace whether this
+// account can run a systemd --user scope.
+//
+// A worker that crashed mid-step and resumes starts its ordinal count over
+// at 1, since local does not implement workspace.StepResumer, so BeginStep
 // treats an already-used name as a crashed attempt's leftovers rather than
-// refusing), and probes once per workspace whether this account can run a
-// systemd --user scope.
+// refusing: it ends whatever that attempt left running, then removes its
+// scratch. A step this workspace still has open is reaped as EndStep would.
+// A crashed worker's step is known only to systemd, so in scope mode every
+// scope under the step's name is stopped by pattern. Its scope names carry
+// the attempt, so the new attempt's never collide with the old one's.
 func (w *Workspace) BeginStep(ctx context.Context, ordinal int) error {
 	handle := w.snapshot()
 	if handle == nil {
@@ -95,6 +103,25 @@ func (w *Workspace) BeginStep(ctx context.Context, ordinal int) error {
 	w.killOnce.Do(func() { w.killMode = w.probeKillMode(ctx) })
 
 	name := stepName(handle.RunID, ordinal)
+	w.stepMu.Lock()
+	open := w.step
+	w.step = nil
+	mode := w.killMode
+	w.stepMu.Unlock()
+	if open != nil {
+		if err := w.reap(ctx, open, mode); err != nil {
+			return fmt.Errorf("workspace: begin step %d: %w", ordinal, err)
+		}
+	}
+	if mode == killModeScope {
+		if err := w.stopScopes(ctx, name+"-*.scope"); err != nil {
+			return fmt.Errorf("workspace: begin step %d: %w", ordinal, err)
+		}
+	}
+	attempt, err := newAttempt()
+	if err != nil {
+		return fmt.Errorf("workspace: begin step %d: %w", ordinal, err)
+	}
 	dir := filepath.Join(filepath.Dir(handle.Root), stepDirName, strconv.Itoa(ordinal))
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("workspace: begin step %d: %w", ordinal, err)
@@ -112,7 +139,7 @@ func (w *Workspace) BeginStep(ctx context.Context, ordinal int) error {
 	}
 
 	w.stepMu.Lock()
-	w.step = &stepState{name: name, dir: dir, tmp: tmp, bin: bin}
+	w.step = &stepState{name: name, attempt: attempt, dir: dir, tmp: tmp, bin: bin}
 	w.stepMu.Unlock()
 	return nil
 }
@@ -152,7 +179,10 @@ func (w *Workspace) EndStep(ctx context.Context, _ int, _ bool) error {
 // reap stops everything the step's commands were tracked under. In scope
 // mode, `systemctl --user stop` is synchronous and systemd's own
 // TimeoutStopSec (set when the scope was created) escalates to SIGKILL on
-// its own, so this only has to ask and wait. In group mode there is no
+// its own, so this only has to ask and wait. It asks by the attempt's
+// pattern, not by each unit's name: a scope whose command already exited
+// was released by --collect, and a pattern matches only what is still
+// loaded, where a name that is gone fails. In group mode there is no
 // synchronous "stop and confirm dead": the tracked *workspace.Process is
 // the direct child of Exec, and its Wait is owned by whoever called
 // Exec — check.Run, the harness adapter's flight — so reaping here must
@@ -164,17 +194,14 @@ func (w *Workspace) EndStep(ctx context.Context, _ int, _ bool) error {
 func (w *Workspace) reap(ctx context.Context, step *stepState, mode killMode) error {
 	step.mu.Lock()
 	processes := append([]*workspace.Process(nil), step.processes...)
-	scopes := append([]string(nil), step.scopes...)
+	started := step.counter
 	step.mu.Unlock()
 
 	if mode == killModeScope {
-		var errs []error
-		for _, unit := range scopes {
-			if _, err := w.runTool(ctx, "systemctl", "--user", "stop", unit); err != nil {
-				errs = append(errs, err)
-			}
+		if started == 0 {
+			return nil
 		}
-		return errors.Join(errs...)
+		return w.stopScopes(ctx, step.name+"-"+step.attempt+"-*.scope")
 	}
 
 	if len(processes) == 0 {
@@ -198,14 +225,77 @@ func (w *Workspace) reap(ctx context.Context, step *stepState, mode killMode) er
 // a real user session (logind, an active D-Bus connection) that a bare
 // account on a host with no login manager may not have, and the only
 // reliable way to find out is to ask for the exact shape EndStep will later
-// stop.
+// stop. It asks with the bus variables every scoped command's systemd-run
+// is given (wrapScope), so what the probe finds is what a step gets.
 func (w *Workspace) probeKillMode(ctx context.Context) killMode {
-	unit := "mill-probe-" + strconv.Itoa(os.Getpid())
-	if _, err := w.runTool(ctx, "systemd-run",
+	attempt, err := newAttempt()
+	if err != nil {
+		return killModeGroup
+	}
+	unit := "mill-probe-" + strconv.Itoa(os.Getpid()) + "-" + attempt
+	if _, err := w.runUserTool(ctx, "systemd-run",
 		"--user", "--scope", "--collect", "--unit="+unit, "--", "true"); err != nil {
 		return killModeGroup
 	}
 	return killModeScope
+}
+
+// unitNotLoaded is systemctl's exit status for a unit that is not loaded
+// (systemctl(1) §"Exit status", 5: "program is not installed"), which is
+// how it reports stopping a unit that --collect has already released.
+const unitNotLoaded = 5
+
+// stopScopes stops every loaded scope pattern matches and waits for them
+// to stop. A pattern matches only loaded units, but a scope whose command
+// exits between the match and the stop is released by --collect, and the
+// stop then reports it not loaded: it has already stopped, which is what
+// was asked.
+func (w *Workspace) stopScopes(ctx context.Context, pattern string) error {
+	_, err := w.runUserTool(ctx, "systemctl", "--user", "stop", pattern)
+	var exit *toolExit
+	if errors.As(err, &exit) && exit.status == unitNotLoaded {
+		return nil
+	}
+	return err
+}
+
+// toolExit is a management command that ran and exited non-zero.
+type toolExit struct {
+	command string
+	status  int
+	stderr  string
+}
+
+func (e *toolExit) Error() string {
+	return fmt.Sprintf("workspace: %s exited %d: %s", e.command, e.status, e.stderr)
+}
+
+// userBus is how systemd's user-session tools find the account's bus: the
+// mill's own DBUS_SESSION_BUS_ADDRESS and XDG_RUNTIME_DIR, whichever are
+// set. Neither is on the floor's way into a step unchanged:
+// DBUS_SESSION_BUS_ADDRESS is not on [workspace.FloorNames] at all, and a
+// caller with ClearEnv drops XDG_RUNTIME_DIR. So systemd-run and systemctl
+// are given them here, and a scoped command has them removed again before
+// it starts (wrapScope).
+func userBus() map[string]string {
+	bus := map[string]string{}
+	for _, name := range []string{"DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"} {
+		if value, ok := os.LookupEnv(name); ok {
+			bus[name] = value
+		}
+	}
+	return bus
+}
+
+// newAttempt is eight random hex characters: unique enough that two
+// attempts at one step, or two specs' workspaces with the same run id,
+// never name a scope alike.
+func newAttempt() (string, error) {
+	raw := make([]byte, 4)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw), nil
 }
 
 // attemptExecer is the one execer every process a step spawns runs
@@ -264,16 +354,9 @@ func (a attemptExecer) Exec(ctx context.Context, command workspace.Command) (*wo
 
 	step.mu.Lock()
 	step.counter++
-	unit := step.name + "-" + strconv.Itoa(step.counter) + ".scope"
+	unit := step.name + "-" + step.attempt + "-" + strconv.Itoa(step.counter) + ".scope"
 	step.mu.Unlock()
-	process, err := a.w.execer.Exec(ctx, wrapScope(command, unit, a.w.grace()))
-	if err != nil {
-		return nil, err
-	}
-	step.mu.Lock()
-	step.scopes = append(step.scopes, unit)
-	step.mu.Unlock()
-	return process, nil
+	return a.w.execer.Exec(ctx, wrapScope(command, unit, a.w.grace(), userBus()))
 }
 
 // wrapScope rewrites command to run under a systemd --user scope of its
@@ -282,14 +365,46 @@ func (a attemptExecer) Exec(ctx context.Context, command workspace.Command) (*wo
 // `systemctl --user list-units` to keep showing, and TimeoutStopSec is set
 // from grace so `systemctl --user stop` escalates to SIGKILL on the same
 // schedule group mode uses, without EndStep managing the escalation itself.
-func wrapScope(command workspace.Command, unit string, grace time.Duration) workspace.Command {
-	args := make([]string, 0, len(command.Args)+6)
+//
+// A scope's command runs in systemd-run's own process, with its
+// environment, and systemd-run needs the account's bus to create the
+// scope. So the bus variables the command does not already carry are added
+// for systemd-run and removed by env(1) before the command starts: the
+// command sees exactly the environment its caller built.
+func wrapScope(command workspace.Command, unit string, grace time.Duration, bus map[string]string) workspace.Command {
+	env := maps.Clone(command.Env)
+	if env == nil {
+		env = map[string]string{}
+	}
+	var added []string
+	for _, name := range slices.Sorted(maps.Keys(bus)) {
+		if _, own := env[name]; own {
+			continue
+		}
+		if !command.ClearEnv && workspace.OnFloor(name) {
+			// The floor carries it to the command anyway.
+			continue
+		}
+		env[name] = bus[name]
+		added = append(added, name)
+	}
+
+	args := make([]string, 0, len(command.Args)+8+2*len(added))
 	args = append(args,
 		"--user", "--scope", "--unit="+unit, "--collect",
-		"--property=TimeoutStopSec="+grace.String(), "--", command.Path)
+		"--property=TimeoutStopSec="+grace.String(), "--")
+	if len(added) > 0 {
+		args = append(args, "env")
+		for _, name := range added {
+			args = append(args, "-u", name)
+		}
+		args = append(args, "--")
+	}
+	args = append(args, command.Path)
 	args = append(args, command.Args...)
 	command.Path = "systemd-run"
 	command.Args = args
+	command.Env = env
 	return command
 }
 
@@ -299,7 +414,17 @@ func wrapScope(command workspace.Command, unit string, grace time.Duration) work
 // step's process, and running them through the decorator would try to
 // track a `systemctl stop` invocation against the very step it is ending.
 func (w *Workspace) runTool(ctx context.Context, path string, args ...string) (string, error) {
-	process, err := w.execer.Exec(ctx, workspace.Command{Path: path, Args: args})
+	return w.runToolEnv(ctx, nil, path, args...)
+}
+
+// runUserTool is runTool for systemd's user-session tools, which need the
+// account's bus ([userBus]).
+func (w *Workspace) runUserTool(ctx context.Context, path string, args ...string) (string, error) {
+	return w.runToolEnv(ctx, userBus(), path, args...)
+}
+
+func (w *Workspace) runToolEnv(ctx context.Context, env map[string]string, path string, args ...string) (string, error) {
+	process, err := w.execer.Exec(ctx, workspace.Command{Path: path, Args: args, Env: env})
 	if err != nil {
 		return "", fmt.Errorf("workspace: %s %s: %w", path, strings.Join(args, " "), err)
 	}
@@ -313,8 +438,11 @@ func (w *Workspace) runTool(ctx context.Context, path string, args ...string) (s
 	stdout := <-stdoutCh
 	result := process.Wait()
 	if result.Status != 0 {
-		return stdout, fmt.Errorf("workspace: %s %s exited %d: %s",
-			path, strings.Join(args, " "), result.Status, strings.TrimSpace(string(errOut)))
+		return stdout, &toolExit{
+			command: path + " " + strings.Join(args, " "),
+			status:  int(result.Status),
+			stderr:  strings.TrimSpace(string(errOut)),
+		}
 	}
 	return stdout, nil
 }
