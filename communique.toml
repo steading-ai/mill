@@ -1,0 +1,23 @@
+# How communiqué writes a release's notes. .github/workflows/release-notes.yml
+# runs it, and docs/adrs/019-releases.md says why the notes are a model's.
+# Every key: https://communique.jdx.dev/guide/configuration
+
+system_extra = """
+Write for someone who installs and runs mill. Lead with what changes for them: the CLI and its commands, the service and the worker, workflows and their steps, the sandbox a run works in, configuration, and how mill is installed and verified: the rpm, the image, the compose file, Homebrew and mise.
+Put internal work last, in one short section: CI, specs, tooling, refactoring, the build harness, and design documents. Leave it out when a release has nothing else to say about it.
+"""
+
+context = """
+Mill is a workflow runner over skift's work graph. It claims a ready node, selects a workflow, drives each step as a headless coding-agent session or a deterministic check, closes steps only on evidence it verified, files skift gates for human decisions, and completes the node with a result and provenance. It stores nothing but the record of its own runs.
+It ships as one binary, `mill`, that is a service, a worker and a CLI, with a Node sidecar that drives each agent session.
+"""
+
+[defaults]
+model = "claude-opus-5-5"
+
+# The workflow holds no API key: it authenticates as a workload, with a
+# short-lived bearer token. communiqué's openai provider is the one that
+# sends a bearer token, so it is pointed at Anthropic's endpoint for that
+# protocol. https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk
+provider = "openai"
+base_url = "https://api.anthropic.com/v1"

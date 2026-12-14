@@ -1,0 +1,256 @@
+# Verifies a published release from the outside, the way a stranger would:
+# with public tools and the release's own URLs, and nothing from the build
+# that made it. Then installs its rpm with dnf on Fedora, runs its image,
+# and installs it with mise on Linux. release.yml calls this last; a person
+# can dispatch it for any tag. No leg runs on macOS: the darwin archives
+# ship unverified (docs/adrs/019-releases.md, decision 5).
+name: verify-release
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release's tag, such as v0.2.0.
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release's tag, such as v0.2.0.
+        required: true
+        type: string
+
+permissions: {}
+
+# It changes nothing, so a newer check of a tag replaces an older one.
+concurrency:
+  group: verify-release-${{ inputs.tag }}
+  cancel-in-progress: true
+
+env:
+  REPO: steading-ai/mill
+  IMAGE: ghcr.io/steading-ai/mill
+  # The only workflows whose attestations count: the archives and rpms are
+  # attested where they are built, the image by the workflow that pushes it.
+  SIGNER: steading-ai/mill/.github/workflows/release.yml
+  IMAGE_SIGNER: steading-ai/mill/.github/workflows/release-image.yml
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read # download the release's assets
+      attestations: read # read the attestations made for them
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Require a gh that can verify releases
+        run: |
+          gh release verify --help >/dev/null 2>&1 ||
+            { echo "::error::this runner's gh has no 'release verify': $(gh --version | head -1)"; exit 1; }
+
+      - name: Download every asset of the release
+        run: |
+          mkdir assets
+          gh release download "$TAG" --repo "$REPO" --dir assets ||
+            { echo "::error::no release with assets for tag $TAG in $REPO"; exit 1; }
+          ls -l assets
+
+      # GitHub attests an immutable release when it is published.
+      # https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases
+      - name: Verify the release, and each asset against it
+        run: |
+          gh release verify "$TAG" --repo "$REPO"
+          for asset in assets/*; do
+            gh release verify-asset "$TAG" "$asset" --repo "$REPO"
+          done
+
+      - name: Check SHA256SUMS, and that it covers every archive, SBOM, rpm and the compose file
+        working-directory: assets
+        run: |
+          sha256sum --check --strict SHA256SUMS
+          shopt -s nullglob
+          for asset in *.tar.gz *.cdx.json *.rpm docker-compose.yaml; do
+            grep -q "  $asset\$" SHA256SUMS ||
+              { echo "::error::$asset is not listed in SHA256SUMS"; exit 1; }
+          done
+
+      # Twice for each archive: who built it, and what is in it. Both must
+      # come from the release workflow, run for this tag.
+      - name: Verify each archive's provenance and SBOM attestations
+        run: |
+          for archive in assets/*.tar.gz; do
+            gh attestation verify "$archive" --repo "$REPO" \
+              --signer-workflow "$SIGNER" --source-ref "refs/tags/$TAG"
+            gh attestation verify "$archive" --repo "$REPO" \
+              --signer-workflow "$SIGNER" --source-ref "refs/tags/$TAG" \
+              --predicate-type https://cyclonedx.org/bom
+          done
+
+      # The check pkgs.stead.ing makes before it signs an rpm.
+      - name: Verify each rpm's provenance, built on a GitHub-hosted runner
+        run: |
+          shopt -s nullglob
+          rpms=(assets/*.rpm)
+          test "${#rpms[@]}" -eq 2 ||
+            { echo "::error::expected 2 rpms, found ${#rpms[@]}"; exit 1; }
+          for rpm in "${rpms[@]}"; do
+            gh attestation verify "$rpm" --repo "$REPO" \
+              --signer-workflow "$SIGNER" --source-ref "refs/tags/$TAG" \
+              --deny-self-hosted-runners
+          done
+
+      - name: Verify the image's provenance and SBOM attestations
+        run: |
+          version="${TAG#v}"
+          gh attestation verify "oci://$IMAGE:$version" --repo "$REPO" --signer-workflow "$IMAGE_SIGNER" --source-ref "refs/tags/$TAG"
+          gh attestation verify "oci://$IMAGE:$version" --repo "$REPO" --signer-workflow "$IMAGE_SIGNER" --source-ref "refs/tags/$TAG" --predicate-type https://cyclonedx.org/bom
+
+      # Read from the registry as anyone can, with no login.
+      # https://distribution.github.io/distribution/spec/api/
+      - name: The compose file pins the image the tags resolve to, and the image runs
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+
+          digest_of() {
+            local token headers
+            token="$(curl -fsS "https://ghcr.io/token?scope=repository:$REPO:pull" | jq -r .token)"
+            headers="$(curl -fsS -o /dev/null -D - \
+              -H "Authorization: Bearer $token" \
+              -H 'Accept: application/vnd.oci.image.index.v1+json' \
+              "https://ghcr.io/v2/$REPO/manifests/$1")"
+            awk 'tolower($1) == "docker-content-digest:" { print $2 }' <<<"$headers" | tr -d '\r'
+          }
+
+          digest="$(digest_of "$version")"
+          pinned="$(awk -v image="$IMAGE:" '$1 == "image:" && index($2, image) == 1 { print $2 }' assets/docker-compose.yaml)"
+          test "$pinned" = "$IMAGE:$version@$digest" ||
+            { echo "::error::docker-compose.yaml pins $pinned, but $IMAGE:$version is $digest"; exit 1; }
+          echo "docker-compose.yaml pins $pinned"
+
+          reported="$(docker run --rm "$pinned" mill version)"
+          test "$reported" = "mill version $version" ||
+            { echo "::error::the image reports '$reported', not 'mill version $version'"; exit 1; }
+
+          # edge belongs to the highest version released. The tags
+          # promotion moves are not a release's, so nothing here checks them.
+          newest="$(gh release list --repo "$REPO" --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName' |
+            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+          if test "$newest" = "$TAG"; then
+            test "$(digest_of edge)" = "$digest" ||
+              { echo "::error::$IMAGE:edge does not resolve to $digest"; exit 1; }
+            echo "$IMAGE:edge -> $digest"
+          fi
+
+  # Installs the x86_64 rpm on Fedora with dnf, from the release's own URL,
+  # and checks what the package put in place.
+  rpm:
+    name: rpm (fedora x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read # read the release the rpm is downloaded from
+    container:
+      image: registry.fedoraproject.org/fedora:46@sha256:3e19ac1ca2bd04576dfb9a2b7f2dbe17f5a7cefbb6b766c9d0dcc462ee7a71fc
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Download the rpm, and check it against SHA256SUMS
+        id: rpm
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          rpm="mill-$version-1.x86_64.rpm"
+          base="https://github.com/$REPO/releases/download/$TAG"
+          curl -fsSL -o "$rpm" "$base/$rpm"
+          curl -fsSL -o SHA256SUMS "$base/SHA256SUMS"
+          grep "  $rpm\$" SHA256SUMS | sha256sum --check --strict
+          echo "rpm=$rpm" >> "$GITHUB_OUTPUT"
+
+      # The package requires nodejs and git; dnf resolves both from Fedora.
+      - name: Install it with dnf
+        env:
+          RPM: ${{ steps.rpm.outputs.rpm }}
+        run: dnf -y install "./$RPM"
+
+      - name: The package is mill at the release's version, and installed what it should
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          test "$(rpm -q --queryformat '%{NAME} %{VERSION} %{RELEASE}' mill)" = "mill $version 1" ||
+            { echo "::error::the installed package is $(rpm -q mill), not mill-$version-1"; exit 1; }
+          test "$(mill version)" = "mill version $version" ||
+            { echo "::error::mill version printed '$(mill version)', not 'mill version $version'"; exit 1; }
+          getent passwd mill ||
+            { echo "::error::installing the package created no mill user"; exit 1; }
+          for file in /usr/lib/systemd/system/mill.service /etc/mill/config.yaml \
+            /usr/lib/mill/sidecar/dist/main.js /usr/share/mill/workflows/quick-fix/workflow.yaml \
+            /usr/share/mill/rates.yaml; do
+            test -f "$file" || { echo "::error::the package installed no $file"; exit 1; }
+          done
+
+      # The sidecar a worker spawns, under the node the package required,
+      # answering a request it must refuse: it starts, and speaks harness.v1.
+      - name: The installed sidecar starts under the installed node
+        run: |
+          set -euo pipefail
+          reply="$(echo '{}' | node /usr/lib/mill/sidecar/dist/main.js)"
+          echo "$reply"
+          grep -q EXIT_REASON_REFUSED <<<"$reply" ||
+            { echo "::error::the sidecar did not answer as harness.v1"; exit 1; }
+
+  install:
+    name: install (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read # read the release mise installs from
+      attestations: read # mise checks an asset's attestations as it installs
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux_amd64
+            runner: ubuntu-latest
+            uname: Linux x86_64
+          - platform: linux_arm64
+            runner: ubuntu-24.04-arm
+            uname: Linux aarch64
+    env:
+      MISE_GITHUB_TOKEN: ${{ github.token }}
+      WANT_UNAME: ${{ matrix.uname }}
+    steps:
+      # mise alone: there is no checkout, so nothing of this repository is
+      # on the runner but what a release hands out.
+      - uses: jdx/mise-action@v5.6.0
+        with:
+          install: false
+          cache: false
+
+      - name: The runner is the platform this leg is named for
+        run: |
+          test "$(uname -sm)" = "$WANT_UNAME" ||
+            { echo "::error::runner is $(uname -sm), not $WANT_UNAME"; exit 1; }
+
+      # https://mise.jdx.dev/dev-tools/backends/packslip.html
+      - name: Install from the signed manifest, pinning its signer
+        run: |
+          version="${TAG#v}"
+          mkdir packslip && cd packslip
+          mise use "packslip:github.com/$REPO@$version"
+          test "$(mise exec -- mill version)" = "mill version $version"
+          mise lock
+          grep -F "signer = \"sigstore-oidc:https://github.com/$SIGNER\"" mise.lock
+
+      # https://mise.jdx.dev/dev-tools/backends/github.html
+      - name: Install by asset name, as someone who has not heard of packslip
+        run: |
+          version="${TAG#v}"
+          mkdir github && cd github
+          mise use "github:$REPO@$version"
+          test "$(mise exec -- mill version)" = "mill version $version"

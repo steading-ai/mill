@@ -1,0 +1,417 @@
+# A pushed v* tag becomes a release: built, attested, drafted, signed, and
+# only then published, because a published release is immutable and nothing
+# can be added to it. The image is pushed before the draft and tagged after
+# publication. Each job holds the least it needs; the two here that write
+# the release's assets run nothing but gh. docs/adrs/019-releases.md says
+# what a release carries, and docs/ci.md what each workflow does.
+#
+# Every job runs on a GitHub-hosted runner: pkgs.stead.ing refuses an rpm
+# whose attestation names any other kind.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+# One run per tag, never cancelled part way: a half-published release
+# cannot be taken back.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  # Builds what the release uploads and attests each archive, who built it
+  # and what is in it, and each rpm, who built it.
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write # sign the attestations as this workflow
+      attestations: write # record them against the repository
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          # Full history and tags: the Makefile's VERSION comes from them.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Before anything else touches the checkout, so the answer is the
+      # tag's and not a later step's, and before anything is built or
+      # uploaded, so a tag that is not a release leaves nothing behind.
+      - name: The tag is a plain version, the one the Makefile computes
+        id: version
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+            { echo "::error::$TAG is not a plain vX.Y.Z: a release has no pre-release part or build metadata (docs/adrs/019-releases.md)"; exit 1; }
+          version="$(make version)"
+          test "v$version" = "$TAG" ||
+            { echo "::error::the tag is $TAG but make version says $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # No cache: what this job builds is published, so it restores
+      # nothing an earlier run could have written.
+      - uses: jdx/mise-action@v5.6.0
+        with:
+          cache: false
+
+      # A binary records whether its source tree was modified, so a build
+      # from a tree a step has changed would not be the one anyone else
+      # gets by building the tag.
+      - name: Build what the release uploads, from the tree as tagged
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          test -z "$(git status --porcelain)" ||
+            { echo "::error::the tree is not as the tag left it"; git status --short; exit 1; }
+          make release VERSION="$VERSION"
+          test -z "$(git status --porcelain)" ||
+            { echo "::error::make release changed the tree it built from"; git status --short; exit 1; }
+
+      - uses: actions/attest@v4.2.2
+        with:
+          subject-path: dist/release/*.tar.gz
+
+      # pkgs.stead.ing signs and publishes an rpm only once it has checked
+      # this attestation.
+      - uses: actions/attest@v4.2.2
+        with:
+          subject-path: dist/release/*.rpm
+
+      - uses: actions/attest@v4.2.2
+        with:
+          subject-path: dist/release/mill_${{ steps.version.outputs.version }}_linux_amd64.tar.gz
+          sbom-path: dist/release/mill_${{ steps.version.outputs.version }}_linux_amd64.cdx.json
+
+      - uses: actions/attest@v4.2.2
+        with:
+          subject-path: dist/release/mill_${{ steps.version.outputs.version }}_linux_arm64.tar.gz
+          sbom-path: dist/release/mill_${{ steps.version.outputs.version }}_linux_arm64.cdx.json
+
+      - uses: actions/attest@v4.2.2
+        with:
+          subject-path: dist/release/mill_${{ steps.version.outputs.version }}_darwin_amd64.tar.gz
+          sbom-path: dist/release/mill_${{ steps.version.outputs.version }}_darwin_amd64.cdx.json
+
+      - uses: actions/attest@v4.2.2
+        with:
+          subject-path: dist/release/mill_${{ steps.version.outputs.version }}_darwin_arm64.tar.gz
+          sbom-path: dist/release/mill_${{ steps.version.outputs.version }}_darwin_arm64.cdx.json
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release
+          path: dist/release/
+          if-no-files-found: error
+
+  # Assembles the image from the release's linux archives, pushes it by
+  # digest with no tag, and attests it. The release names the digest, so
+  # this comes before the draft; the tags come after publication.
+  image:
+    name: image
+    needs: build
+    permissions:
+      contents: read
+      packages: write # push the image, untagged
+      id-token: write # sign its attestations
+      attestations: write # record them
+    uses: ./.github/workflows/release-image.yml
+    with:
+      version: ${{ needs.build.outputs.version }}
+      release: release
+
+  # Renders the compose file with the image pinned by tag and digest, and
+  # adds it to the checksums. A job of its own because it runs make from a
+  # checkout, and the jobs that can write the release run nothing but gh.
+  compose:
+    name: compose
+    needs: [build, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      DIGEST: ${{ needs.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: release
+          path: dist/release
+
+      - name: Render docker-compose.yaml and add it to SHA256SUMS
+        run: |
+          make dist/release/docker-compose.yaml IMAGE="ghcr.io/steading-ai/mill:$VERSION@$DIGEST"
+          cd dist/release
+          sha256sum docker-compose.yaml >> SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: compose
+          path: |
+            dist/release/docker-compose.yaml
+            dist/release/SHA256SUMS
+          if-no-files-found: error
+
+  # Refuses an incomplete release, then puts every file on a draft. Assets
+  # reach later jobs as workflow artifacts: a job with contents: read
+  # cannot download a draft's.
+  draft:
+    name: draft
+    needs: [build, image, compose]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the draft and upload to it
+      attestations: read # check each archive was attested
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SIGNER: ${{ github.repository }}/.github/workflows/release.yml
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: release
+          path: release
+
+      # The compose file, and the checksums that now cover it.
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: compose
+          path: release
+
+      - name: Every archive has its SBOM, its checksum and both attestations
+        working-directory: release
+        run: |
+          sha256sum --check --strict SHA256SUMS
+          test -f docker-compose.yaml ||
+            { echo "::error::the release has no docker-compose.yaml"; exit 1; }
+          grep -q "  docker-compose.yaml\$" SHA256SUMS ||
+            { echo "::error::docker-compose.yaml is not in SHA256SUMS"; exit 1; }
+          archives=0
+          for archive in *.tar.gz; do
+            archives=$((archives + 1))
+            sbom="${archive%.tar.gz}.cdx.json"
+            test -f "$sbom" || { echo "::error::$archive has no SBOM"; exit 1; }
+            for file in "$archive" "$sbom"; do
+              grep -q "  $file\$" SHA256SUMS ||
+                { echo "::error::$file is not in SHA256SUMS"; exit 1; }
+            done
+            gh attestation verify "$archive" --repo "$GH_REPO" \
+              --signer-workflow "$SIGNER" --source-ref "refs/tags/$TAG"
+            gh attestation verify "$archive" --repo "$GH_REPO" \
+              --signer-workflow "$SIGNER" --source-ref "refs/tags/$TAG" \
+              --predicate-type https://cyclonedx.org/bom
+          done
+          test "$archives" -eq 4 ||
+            { echo "::error::expected 4 archives, found $archives"; exit 1; }
+
+      # Exactly these two rpms, by these names: pkgs.stead.ing takes one per
+      # architecture, its version the tag's.
+      - name: Each architecture has its rpm, its checksum and its attestation
+        working-directory: release
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          want="mill-$VERSION-1.aarch64.rpm mill-$VERSION-1.x86_64.rpm"
+          shopt -s nullglob
+          found="$(echo *.rpm)"
+          test "$found" = "$want" ||
+            { echo "::error::expected the rpms $want, found ${found:-none}"; exit 1; }
+          for rpm in $want; do
+            grep -q "  $rpm\$" SHA256SUMS ||
+              { echo "::error::$rpm is not in SHA256SUMS"; exit 1; }
+            gh attestation verify "$rpm" --repo "$GH_REPO" \
+              --signer-workflow "$SIGNER" --source-ref "refs/tags/$TAG" \
+              --deny-self-hosted-runners
+          done
+
+      # The notes are GitHub's until better ones are written; they stay
+      # editable after the release is published.
+      - name: Draft the release with every asset
+        run: gh release create "$TAG" --draft --verify-tag --generate-notes --title "$TAG" release/*
+
+  # Signs the manifest installers read, as this workflow. It can write
+  # nothing: the bundle leaves as a workflow artifact.
+  # https://packslip.dev/docs/publishing/
+  sign:
+    name: sign
+    needs: [build, draft]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # sign the manifest as this workflow
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: release
+          path: release
+
+      # The archives were attested as they were built, so the manifest
+      # links those attestations. Resource syntax:
+      # https://packslip.dev/docs/resources/
+      - uses: jdx/packslip@v1.11.5
+        id: packslip
+        with:
+          artifacts: release/*.tar.gz
+          bin: mill
+          attest: link
+          upload: false
+          resources: |
+            sbom/cyclonedx@linux/x86_64=asset:release/mill_${{ needs.build.outputs.version }}_linux_amd64.cdx.json
+            sbom/cyclonedx@linux/aarch64=asset:release/mill_${{ needs.build.outputs.version }}_linux_arm64.cdx.json
+            sbom/cyclonedx@darwin/x86_64=asset:release/mill_${{ needs.build.outputs.version }}_darwin_amd64.cdx.json
+            sbom/cyclonedx@darwin/aarch64=asset:release/mill_${{ needs.build.outputs.version }}_darwin_arm64.cdx.json
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: packslip
+          path: ${{ steps.packslip.outputs.bundle }}
+          if-no-files-found: error
+
+  # Adds the manifest, the last asset, and publishes. From here the
+  # release cannot change.
+  publish:
+    name: publish
+    needs: sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # upload the manifest and publish the draft
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: packslip
+          path: packslip
+
+      - name: Add the manifest and publish
+        run: |
+          gh release upload "$TAG" packslip/packslip.sigstore.json
+          gh release edit "$TAG" --draft=false
+
+  # Has pkgs.stead.ing look for the release now rather than at its next
+  # scheduled sync. The token is the steading-pkgs-dispatch App's, scoped
+  # to that repository and to starting its workflows. Nothing waits on
+  # this job: if it fails, or the repository has no App credentials yet
+  # and it is skipped, the schedule still picks the release up.
+  dispatch:
+    name: dispatch
+    needs: publish
+    if: vars.PKGS_DISPATCH_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - id: token
+        uses: actions/create-github-app-token@v3.4.0
+        with:
+          client-id: ${{ vars.PKGS_DISPATCH_CLIENT_ID }}
+          private-key: ${{ secrets.PKGS_DISPATCH_PRIVATE_KEY }}
+          owner: steading-ai
+          repositories: pkgs.stead.ing
+          permission-actions: write
+
+      - name: Start pkgs.stead.ing's publish
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        run: gh workflow run publish.yml -R steading-ai/pkgs.stead.ing -f action=sync
+
+  # Tags follow publication and never lead it, so no tag ever names an
+  # image whose release did not publish. The full version is refused if it
+  # exists; `make image-tags` decides whether this release moves edge.
+  # stable, latest and X.Y move on promotion, outside this repository.
+  tag-image:
+    name: tag-image
+    needs: [build, image, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write # add tags to the pushed image
+    env:
+      IMAGE: ghcr.io/steading-ai/mill
+      VERSION: ${{ needs.build.outputs.version }}
+      DIGEST: ${{ needs.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          # Every version tag: `make image-tags` compares against them.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: jdx/mise-action@v5.6.0
+        with:
+          install_args: crane
+          cache: false
+
+      - name: Log in to the registry
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$REGISTRY_TOKEN" | crane auth login ghcr.io --username "$ACTOR" --password-stdin
+
+      - name: Refuse a version that is already tagged
+        run: |
+          tags="$(crane ls "$IMAGE")"
+          if grep -qxF "$VERSION" <<<"$tags"; then
+            echo "::error::$IMAGE:$VERSION already exists; a version tag is never moved"
+            exit 1
+          fi
+
+      # crane tag adds a name to the manifest that is there; it rewrites
+      # nothing, so the digest the attestations name is the one tagged.
+      - name: Tag the attested image
+        run: |
+          tags="$(make -s image-tags VERSION="$VERSION")"
+          for tag in $tags; do
+            crane tag "$IMAGE@$DIGEST" "$tag"
+            test "$(crane digest "$IMAGE:$tag")" = "$DIGEST" ||
+              { echo "::error::$IMAGE:$tag does not resolve to $DIGEST"; exit 1; }
+            echo "$IMAGE:$tag -> $DIGEST"
+          done
+
+  # Rewrites the release's notes. Nothing waits on it: the release is
+  # published and verified whether or not a model answers.
+  notes:
+    name: notes
+    needs: publish
+    permissions:
+      id-token: write # exchange this job's identity for a model token
+      contents: write # edit the release's title and notes
+      pull-requests: read # read the pull requests the notes cite
+    uses: ./.github/workflows/release-notes.yml
+    with:
+      tag: ${{ github.ref_name }}
+
+  # Checks the published release from outside, installs its rpm on Fedora,
+  # runs its image, and installs it with mise on Linux.
+  verify:
+    name: verify
+    needs: tag-image
+    permissions:
+      contents: read
+      attestations: read
+    uses: ./.github/workflows/verify-release.yml
+    with:
+      tag: ${{ github.ref_name }}
