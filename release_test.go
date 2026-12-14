@@ -2,6 +2,7 @@ package mill_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -123,6 +124,37 @@ var _ = Describe("The release build", Label("unit", "slow"), Ordered, func() {
 				}
 				Expect(file).NotTo(MatchRegexp(`pnpm-(lock|workspace)\.yaml$|\.modules\.yaml$|\.pnpm-workspace-state|/\.pnpm/`),
 					"%s carries none of pnpm's records", platform)
+			}
+		}
+	})
+
+	It("catalogues each archive's Go modules and its sidecar's npm packages, its own platform's alone", func() {
+		for platform, sdk := range native {
+			body, err := os.ReadFile(filepath.Join(dir, "dist", "release", "mill_"+version+"_"+platform+".cdx.json"))
+			Expect(err).NotTo(HaveOccurred())
+			var sbom struct {
+				Components []struct {
+					Name string `json:"name"`
+					Purl string `json:"purl"`
+				} `json:"components"`
+			}
+			Expect(json.Unmarshal(body, &sbom)).To(Succeed(), platform)
+
+			var npm, golang []string
+			for _, component := range sbom.Components {
+				switch {
+				case strings.HasPrefix(component.Purl, "pkg:npm/"):
+					npm = append(npm, component.Name)
+				case strings.HasPrefix(component.Purl, "pkg:golang/"):
+					golang = append(golang, component.Name)
+				}
+			}
+			Expect(golang).To(ContainElement("github.com/steading-ai/skift"), platform)
+			Expect(npm).To(ContainElements("@anthropic-ai/claude-agent-sdk", "@anthropic-ai/claude-agent-sdk-"+sdk), platform)
+			for _, name := range npm {
+				if strings.HasPrefix(name, "@anthropic-ai/claude-agent-sdk-") {
+					Expect(name).To(Equal("@anthropic-ai/claude-agent-sdk-"+sdk), platform)
+				}
 			}
 		}
 	})

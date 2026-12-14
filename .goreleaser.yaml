@@ -96,7 +96,11 @@ archives:
 sboms:
   - artifacts: archive
     cmd: syft
-    args: ["$artifact", "--output", "cyclonedx-json=$document"]
+    # The sidecar's npm packages are installed with no lockfile beside
+    # them, and syft reads installed package.json files only with this
+    # cataloger, which `syft cataloger list` shows is not a default for a
+    # file.
+    args: ["$artifact", "--select-catalogers", "+javascript-package-cataloger", "--output", "cyclonedx-json=$document"]
     documents:
       - "mill_{{ .Version }}_{{ .Os }}_{{ .Arch }}.cdx.json"
 
