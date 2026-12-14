@@ -111,6 +111,23 @@ var _ workspace.Sink = (*SinkVar)(nil)
 // (gitVerbs, forgeVerbs, runner) made the call.
 var verbIDs atomic.Int64
 
+// gitHardening are the -c options every host git invocation carries so the
+// session's checkout cannot turn a verb into code execution on the host. git
+// honors a repo's own config whatever GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM
+// say — those scope only the global and system files — and the session writes
+// the checkout, so core.fsmonitor and core.hooksPath there would name
+// programs git runs as the mill, and submodule traversal would read a nested
+// checkout's config the same way. A command-line -c outranks repo-local
+// config, so these win. The verbs run on the host (docs/sandbox.md §Verbs);
+// nothing the session wrote may steer git there.
+var gitHardening = []string{
+	"-c", "core.fsmonitor=false",
+	"-c", "core.hooksPath=/dev/null",
+	"-c", "diff.ignoreSubmodules=all",
+	"-c", "submodule.recurse=false",
+	"-c", "push.recurseSubmodules=no",
+}
+
 // Run runs one git command against dir and returns its standard output.
 //
 // The directory travels as `-C dir` in argv, so a record of the invocation
@@ -160,9 +177,17 @@ func (h Host) Run(ctx context.Context, dir string, extra map[string]string, args
 			h.Redactor.Add(value)
 		}
 	}
+	// -C dir, then the hardening flags, then the verb's own args. All three
+	// are git's own options ahead of the subcommand, so their order does not
+	// matter to git; gitVerb named the subcommand off args above, before any
+	// of this.
+	gitArgs := make([]string, 0, 2+len(gitHardening)+len(args))
+	gitArgs = append(gitArgs, "-C", dir)
+	gitArgs = append(gitArgs, gitHardening...)
+	gitArgs = append(gitArgs, args...)
 	process, err := h.Execer.Exec(ctx, workspace.Command{
 		Path: binary,
-		Args: append([]string{"-C", dir}, args...),
+		Args: gitArgs,
 		Dir:  dir,
 		Env:  env,
 	})

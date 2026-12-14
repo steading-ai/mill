@@ -107,13 +107,38 @@ var _ = Describe("Git on the host", Label("unit"), func() {
 		Expect(execs.commands).To(HaveLen(1))
 		command := execs.commands[0]
 		Expect(command.Path).To(Equal("git"))
-		Expect(command.Args).To(Equal([]string{"-C", dir, "rev-parse", "--abbrev-ref", "HEAD"}))
+		Expect(command.Args).To(Equal([]string{
+			"-C", dir,
+			"-c", "core.fsmonitor=false",
+			"-c", "core.hooksPath=/dev/null",
+			"-c", "diff.ignoreSubmodules=all",
+			"-c", "submodule.recurse=false",
+			"-c", "push.recurseSubmodules=no",
+			"rev-parse", "--abbrev-ref", "HEAD",
+		}), "the directory, then the hardening -c flags, then the verb")
 		Expect(command.Dir).To(Equal(dir))
 		Expect(command.Env).To(HaveKeyWithValue("GIT_CONFIG_GLOBAL", os.DevNull))
 		Expect(command.Env).To(HaveKeyWithValue("GIT_CONFIG_SYSTEM", os.DevNull))
 		Expect(command.Env).To(HaveKeyWithValue("GIT_TERMINAL_PROMPT", "0"))
 		Expect(command.Env).To(HaveKeyWithValue("HOME", filepath.Dir(dir)), "a home outside the tree")
 		Expect(command.Env).To(HaveKeyWithValue("EXTRA", "value"))
+	})
+
+	It("does not run a program the checkout's own config would name, when a verb reads the tree", func(ctx context.Context) {
+		// The checkout is the session's to write, so its repo-local config
+		// is the session's too. git honors repo-local config whatever
+		// GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM say, and core.fsmonitor
+		// names a program git runs to scan the tree. On the host, where the
+		// verbs are (docs/sandbox.md §Verbs), that is code execution as the
+		// mill. A verb must neutralize it, not honor it.
+		marker := filepath.Join(GinkgoT().TempDir(), "fired")
+		monitor := filepath.Join(GinkgoT().TempDir(), "monitor.sh")
+		Expect(os.WriteFile(monitor, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o700)).To(Succeed())
+		runGit(dir, "config", "core.fsmonitor", monitor)
+
+		_, err := host.Run(ctx, dir, nil, "status")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(marker).NotTo(BeAnExistingFile(), "a repo-local fsmonitor ran a program on the host")
 	})
 
 	It("names the verb past -C and -c in an error, and redacts what it was handed", func(ctx context.Context) {
