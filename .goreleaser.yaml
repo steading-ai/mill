@@ -1,0 +1,113 @@
+# Builds what a release uploads: an archive, an SBOM and a checksum line for
+# each platform. The rpms are packaging/nfpm.yaml's, run by the Makefile
+# around the linux binaries and sidecars in these archives, so the package
+# is defined in one place. `make release` runs this, always as a snapshot,
+# so a rehearsal on a laptop and the release workflow take one path. It
+# publishes nothing; creating the release, the image, signing and attesting
+# belong to the workflow. See docs/adrs/019-releases.md.
+#
+# Reference: https://goreleaser.com/customization/
+version: 2
+
+project_name: mill
+dist: dist/goreleaser
+
+# The Makefile hands over the version and the commit's time. The version,
+# so `make build`, the rpm, the image and a release all carry the one it
+# printed. The time, because a snapshot in a repository goreleaser cannot
+# fully read (one with no remote, say) quietly uses the time of the build
+# for its own CommitDate, and the archives then differ from run to run.
+snapshot:
+  version_template: "{{ .Env.VERSION }}"
+
+builds:
+  - main: ./cmd/mill
+    binary: mill
+    env:
+      - CGO_ENABLED=0
+    targets:
+      - linux_amd64
+      - linux_arm64
+      - darwin_amd64
+      - darwin_arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -X github.com/steading-ai/mill/internal/version.version={{ .Env.VERSION }}
+    # The commit's time, not the build's, so the same commit builds the
+    # same bytes. https://goreleaser.com/blog/reproducible-builds/
+    mod_timestamp: "{{ .Env.SOURCE_DATE_EPOCH }}"
+
+# Every archive carries the sidecar the worker spawns, resolved for its own
+# platform by `make sidecar-<os>-<arch>` before goreleaser runs, and the
+# workflows and rate table the binary is pointed at. The binary is not
+# enough on its own: a mill without its sidecar cannot run a skill step
+# (docs/adrs/019-releases.md).
+archives:
+  - formats: [tar.gz]
+    name_template: "mill_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    builds_info:
+      owner: root
+      group: root
+      mode: 0755
+      mtime: "{{ .Env.COMMIT_DATE }}"
+    # A `**/*` glob reaches only files below a directory, so the sidecar's
+    # own package.json is named: it is what makes node read dist/main.js
+    # as a module.
+    files:
+      - src: "dist/sidecar/{{ .Os }}_{{ .Arch }}/**/*"
+        dst: sidecar
+        info:
+          owner: root
+          group: root
+          mtime: "{{ .Env.COMMIT_DATE }}"
+      - src: "dist/sidecar/{{ .Os }}_{{ .Arch }}/package.json"
+        dst: sidecar/package.json
+        info:
+          owner: root
+          group: root
+          mode: 0644
+          mtime: "{{ .Env.COMMIT_DATE }}"
+      - src: workflows/**/*
+        info:
+          owner: root
+          group: root
+          mtime: "{{ .Env.COMMIT_DATE }}"
+      - src: packaging/rates.yaml
+        dst: rates.yaml
+        info:
+          owner: root
+          group: root
+          mode: 0644
+          mtime: "{{ .Env.COMMIT_DATE }}"
+      - src: README.md
+        info:
+          owner: root
+          group: root
+          mode: 0644
+          mtime: "{{ .Env.COMMIT_DATE }}"
+      - src: LICENSE.md
+        info:
+          owner: root
+          group: root
+          mode: 0644
+          mtime: "{{ .Env.COMMIT_DATE }}"
+
+sboms:
+  - artifacts: archive
+    cmd: syft
+    args: ["$artifact", "--output", "cyclonedx-json=$document"]
+    documents:
+      - "mill_{{ .Version }}_{{ .Os }}_{{ .Arch }}.cdx.json"
+
+checksum:
+  name_template: SHA256SUMS
+  algorithm: sha256
+
+# goreleaser publishes nothing here, and with its release step enabled it
+# would refuse a checkout that has no remote.
+release:
+  disable: true
+
+changelog:
+  disable: true

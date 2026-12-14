@@ -1,6 +1,7 @@
-# The mill package, for nfpm. `make package` builds one rpm per
-# architecture from the staging tree under dist/stage, one architecture at
-# a time, and sets the two variables below; nothing here is run by hand.
+# The mill package, for nfpm. `make package` and `make release` build one
+# rpm per architecture from the tree under dist/stage, which either
+# `make stage-<arch>` or an unpacked release archive put there; the
+# Makefile sets every variable below.
 # What goes where:
 #
 #   /usr/bin/mill                       the binary
@@ -45,10 +46,10 @@ contents:
   - src: dist/stage/sidecar
     dst: /usr/lib/mill/sidecar
     type: tree
-  - src: workflows
+  - src: dist/stage/workflows
     dst: /usr/share/mill/workflows
     type: tree
-  - src: packaging/rates.yaml
+  - src: dist/stage/rates.yaml
     dst: /usr/share/mill/rates.yaml
   - src: contrib/systemd/mill.service
     dst: /usr/lib/systemd/system/mill.service

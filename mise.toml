@@ -17,6 +17,9 @@ node = "24.22.1"
 pnpm = "10.20.0"
 hk = "1.57.0"
 nfpm = "2.47.0"
+# make release: the archives, their SBOMs and checksums (.goreleaser.yaml).
+goreleaser = "2.20.3"
+syft = "1.57.2"
 
 [env]
 _.python.venv = { path = "harness/.venv", create = true }

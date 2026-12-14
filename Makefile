@@ -26,15 +26,23 @@ endif
 
 LDFLAGS := -X $(MODULE)/internal/version.version=$(VERSION)
 
-# What `make package` produces, where, and what node calls each CPU. A
-# packager overrides PACKAGE_ARCHES to build one architecture and DESTDIR
-# to say where the finished rpms go; the staging tree stays under dist/.
+# What `make package` produces, where, and what node calls each operating
+# system and CPU. A packager overrides PACKAGE_ARCHES to build one
+# architecture and DESTDIR to say where the finished rpms go; the staging
+# tree stays under dist/.
 DIST           := dist
 STAGE          := $(DIST)/stage
 DESTDIR        ?= $(DIST)
 PACKAGE_ARCHES ?= arm64 amd64
+NODE_OS_linux  := linux
+NODE_OS_darwin := darwin
 NODE_CPU_arm64 := arm64
 NODE_CPU_amd64 := x64
+
+# The commit's time, in seconds, which every timestamp in an archive and
+# an rpm takes, so one commit always builds the same bytes. Empty outside
+# a git checkout.
+COMMIT_EPOCH := $(shell git log -1 --format=%ct 2>/dev/null)
 
 GINKGO := ginkgo -r -p --randomize-all --fail-on-pending --keep-going
 
@@ -44,7 +52,7 @@ COMPOSE := podman compose
 # Silence podman's "executing external compose provider" banner.
 export PODMAN_COMPOSE_WARNING_LOGS = false
 
-.PHONY: all build version check test test-unit test-db test-acceptance lint lint-contract check-breaking check-generated typecheck-ts generate sidecar-deps sidecar-build package clean db-up db-down db-reset db-migrate
+.PHONY: all build version check test test-unit test-db test-acceptance lint lint-contract check-breaking check-generated typecheck-ts generate sidecar-deps sidecar-build package release clean db-up db-down db-reset db-migrate
 
 all: build
 
@@ -176,31 +184,96 @@ sidecar-build: sidecar-deps
 package: sidecar-build
 	@for arch in $(PACKAGE_ARCHES); do $(MAKE) --no-print-directory package-$$arch || exit 1; done
 
-# One architecture's staged tree: the binary cross-compiled, and the
-# sidecar's dependencies resolved for linux on that CPU. Both products are
-# pure Go and plain JavaScript, so this builds on any host. What packages
-# this tree — nfpm below, or the published container image
-# (.github/workflows/publish.yml, packaging/Containerfile) — reads it from
-# here without rebuilding it.
+# The sidecar the worker spawns, resolved for one platform, <os>_<arch> as
+# goreleaser spells it: dist/sidecar/linux_amd64 and so on. The build is
+# plain JavaScript, so any host resolves any platform.
 #
 # The Claude Agent SDK carries its command as one native package per
-# platform, chosen by pnpm from what the staging tree says it supports.
-# The lockfile records a platform's CPU and OS but not its C library, so
-# the musl variant lands beside the glibc one and is removed: the package
-# is for Fedora, and the variant is two hundred megabytes of binary nothing
-# there loads.
-stage-%: sidecar-build
+# platform, chosen by pnpm from what the tree says it supports. The
+# lockfile records a platform's CPU and OS but not its C library, so the
+# musl variant lands beside the glibc one and is removed: the packages are
+# for glibc systems, and the variant is two hundred megabytes of binary
+# nothing there loads. pnpm's own records of the install go too: one holds
+# the time of the install and the path it ran in, so it would make two
+# builds of one commit differ, and nothing at run time reads any of them.
+# So does the lockfile, once it has been installed from: it names every
+# platform's variant, and an SBOM read from it would list packages the
+# tree does not hold.
+sidecar-%: sidecar-build
+	rm -rf $(DIST)/sidecar/$*
+	mkdir -p $(DIST)/sidecar/$*
+	cp -R sidecar/dist sidecar/package.json sidecar/pnpm-lock.yaml $(DIST)/sidecar/$*/
+	printf 'nodeLinker: hoisted\nsupportedArchitectures:\n  os: [%s]\n  cpu: [%s]\n' \
+	  $(NODE_OS_$(word 1,$(subst _, ,$*))) $(NODE_CPU_$(word 2,$(subst _, ,$*))) > $(DIST)/sidecar/$*/pnpm-workspace.yaml
+	pnpm install --dir $(DIST)/sidecar/$* --prod --frozen-lockfile --prefer-offline --silent
+	rm -rf $(DIST)/sidecar/$*/node_modules/@anthropic-ai/claude-agent-sdk-linux-*-musl
+	rm -f $(DIST)/sidecar/$*/pnpm-workspace.yaml $(DIST)/sidecar/$*/pnpm-lock.yaml \
+	  $(DIST)/sidecar/$*/node_modules/.modules.yaml \
+	  $(DIST)/sidecar/$*/node_modules/.pnpm-workspace-state-v1.json \
+	  $(DIST)/sidecar/$*/node_modules/.pnpm/lock.yaml
+	rmdir $(DIST)/sidecar/$*/node_modules/.pnpm
+
+# One architecture's staged tree, laid out as a release archive is: the
+# binary cross-compiled, the sidecar resolved for linux on that CPU, the
+# workflows and the rate table. Both products are pure Go and plain
+# JavaScript, so this builds on any host. What packages this tree, nfpm
+# below or the main-branch image (.github/workflows/publish.yml,
+# packaging/Containerfile), reads it from here without rebuilding it.
+stage-%: sidecar-linux_%
 	rm -rf $(STAGE)
-	mkdir -p $(STAGE)/sidecar
+	mkdir -p $(STAGE)
 	GOOS=linux GOARCH=$* CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(STAGE)/mill ./cmd/mill
-	cp -R sidecar/dist sidecar/package.json sidecar/pnpm-lock.yaml $(STAGE)/sidecar/
-	printf 'nodeLinker: hoisted\nsupportedArchitectures:\n  os: [linux]\n  cpu: [%s]\n' $(NODE_CPU_$*) > $(STAGE)/sidecar/pnpm-workspace.yaml
-	pnpm install --dir $(STAGE)/sidecar --prod --frozen-lockfile --prefer-offline --silent
-	rm -rf $(STAGE)/sidecar/node_modules/@anthropic-ai/claude-agent-sdk-linux-*-musl
+	cp -R $(DIST)/sidecar/linux_$* $(STAGE)/sidecar
+	cp -R workflows $(STAGE)/workflows
+	cp packaging/rates.yaml $(STAGE)/rates.yaml
 
 package-%: stage-%
-	mkdir -p $(DESTDIR)
-	MILL_VERSION=$(VERSION) MILL_ARCH=$* nfpm package --config packaging/nfpm.yaml --packager rpm --target $(DESTDIR)/
+	$(call rpm,$*,$(DESTDIR))
+
+# rpm runs nfpm over packaging/nfpm.yaml for GOARCH $(1), around the tree
+# in dist/stage, and writes the package into $(2). Every timestamp in it
+# is the commit's.
+rpm = mkdir -p $(2) && MILL_VERSION='$(VERSION)' MILL_ARCH=$(1) \
+  $(if $(COMMIT_EPOCH),SOURCE_DATE_EPOCH=$(COMMIT_EPOCH)) \
+  nfpm package --config packaging/nfpm.yaml --packager rpm --target $(2)/
+
+# What a release uploads, in dist/release/: for each platform an archive
+# and its SBOM, an rpm for each linux architecture, and SHA256SUMS over
+# them all. goreleaser builds the archives from .goreleaser.yaml, always
+# as a snapshot: it publishes nothing and takes its version from here, so
+# a rehearsal and a release are the same build. Each linux archive is then
+# unpacked into dist/stage in turn, as `make unpack-<arch>` does, and the
+# rpm built around it, so an rpm holds the very bytes a release's archive
+# does; the release image is built from the same unpacked tree.
+#
+# Every timestamp in an archive and an rpm is the commit's, passed in each
+# spelling goreleaser's templates and nfpm take.
+RELEASE_DIR       := $(DIST)/release
+RELEASE_PLATFORMS := linux_amd64 linux_arm64 darwin_amd64 darwin_arm64
+
+# sha256sum's output, from whichever of the two tools this machine has.
+SHA256SUM := $(shell command -v sha256sum >/dev/null 2>&1 && echo sha256sum || echo shasum -a 256)
+
+release: $(foreach platform,$(RELEASE_PLATFORMS),sidecar-$(platform))
+	rm -rf $(RELEASE_DIR)
+	test -n '$(COMMIT_EPOCH)' || { echo "release: no commit to take the time from" >&2; exit 1; }
+	date=$$(TZ=UTC0 git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd) && \
+	VERSION='$(VERSION)' SOURCE_DATE_EPOCH=$(COMMIT_EPOCH) COMMIT_DATE=$$date goreleaser release --snapshot --clean
+	mkdir -p $(RELEASE_DIR)
+	cp $(DIST)/goreleaser/mill_$(VERSION)_*.tar.gz $(DIST)/goreleaser/mill_$(VERSION)_*.cdx.json $(DIST)/goreleaser/SHA256SUMS $(RELEASE_DIR)/
+	for arch in amd64 arm64; do \
+	  $(MAKE) --no-print-directory unpack-$$arch VERSION='$(VERSION)' && \
+	  $(call rpm,$$arch,$(RELEASE_DIR)) || exit 1; \
+	done
+	cd $(RELEASE_DIR) && $(SHA256SUM) mill-*.rpm >> SHA256SUMS
+
+# A release's linux archive for one architecture, unpacked into dist/stage
+# where the rpm and packaging/Containerfile read a staged tree from. The
+# archive is the one dist/release holds for VERSION.
+unpack-%:
+	rm -rf $(STAGE)
+	mkdir -p $(STAGE)
+	tar -xzf $(RELEASE_DIR)/mill_$(VERSION)_linux_$*.tar.gz -C $(STAGE)
 
 clean:
 	rm -f $(BINARY)
