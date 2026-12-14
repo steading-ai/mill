@@ -5,7 +5,7 @@ repository reads it without a credential of its own.
 
 ## Why an image, and not a release asset
 
-Release assets on a private repository need a credential to fetch; GHCR is the one place on GitHub where another repository's workflow can read with nothing but its own `GITHUB_TOKEN` — a package grants a repository Actions access with the read role, and that grant is enough. [console#6](https://github.com/steading-ai/console/pull/6)'s browser suite starts a real `skift serve` and `mill serve` in its own CI and needs both binaries this way, so mill publishes what it builds as an image and console, the web UI's repository, pulls it.
+A release exists only for a tag, and a consumer testing against mill as it is on `main` needs a build of every commit. GHCR is also where another repository's workflow can read with nothing but its own `GITHUB_TOKEN`: a package grants a repository Actions access with the read role, and that grant is enough. [console#6](https://github.com/steading-ai/console/pull/6)'s browser suite starts a real `skift serve` and `mill serve` in its own CI this way, so mill publishes each commit as an image and console, the web UI's repository, pulls it.
 
 ## Image and tags
 
@@ -18,19 +18,18 @@ not a check. Two tags move on each push:
 
 ## What the image carries
 
-It is a distribution of files, not a service definition
-(`packaging/Containerfile`, built from `scratch`):
+It runs a worker (`packaging/Containerfile`), on a Debian base with the node and git a worker needs, pinned by digest:
 
 | Path | What it is |
 |---|---|
 | `/usr/local/bin/mill` | the binary, stamped with the same version a local build of that commit would carry (`make version`) |
-| `/usr/local/libexec/mill/sidecar` | the built harness sidecar and its production dependencies |
+| `/usr/local/libexec/mill/sidecar` | the built harness sidecar and its production dependencies, named by `MILL_SIDECAR` |
 | `/usr/local/share/mill/workflows` | the workflow definitions and skills |
+| `/usr/share/mill/rates.yaml` | the model rate table |
 
-`org.opencontainers.image.revision` carries the commit SHA it was built
-from. A consumer copies the files out — `podman create` + `podman cp`, or
-`oras` — or runs the image directly and invokes `mill` from its `PATH`, as
-it chooses; nothing in the image itself starts a service.
+It runs as uid 65532, with `HOME` at `/var/lib/mill`. `org.opencontainers.image.revision` carries the commit SHA it was built from. A consumer copies the files out, with `podman create` and `podman cp` or `oras`, or runs `mill` from the image directly. Nothing in the image starts a service.
+
+A release's image is a different one: `release.yml` builds it from the release's own archives and tags it with the version ([How to cut a release](releasing.md)). Use that one to run mill; this one tracks `main`.
 
 ## The one-time access grant
 

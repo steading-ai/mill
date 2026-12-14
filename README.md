@@ -4,6 +4,18 @@ Mill is the [Steading](https://stead.ing/) component that works the stream of ta
 
 Design first, code second. Read [docs/prd.md](docs/prd.md), then [docs/domain-model.md](docs/domain-model.md), [docs/architecture.md](docs/architecture.md), and [docs/ledger.md](docs/ledger.md). [docs/core-principles.md](docs/core-principles.md) are the decision filters. [docs/roadmap.md](docs/roadmap.md) is where this is going. Where mill sits in the suite is on [its page in Steading's wiki](https://github.com/steading-ai/wiki/blob/main/pages/mill.md).
 
+## Install
+
+Each release ships an rpm for Fedora through [pkgs.stead.ing](https://pkgs.stead.ing), an image and a compose file that runs it beside skift, a Homebrew formula, and archives mise installs:
+
+```bash
+sudo dnf install mill                               # once pkgs.stead.ing is added
+brew install steading-ai/tap/mill
+mise use -g packslip:github.com/steading-ai/mill
+```
+
+[docs/install.md](docs/install.md) walks through each, and through configuring the worker. Only Linux is verified. Releases are signed and attested: [docs/verifying-a-release.md](docs/verifying-a-release.md) checks one, and [docs/releasing.md](docs/releasing.md) is how one is cut.
+
 ## Status
 
 Early, and in use: mill delivers work on its own repository, inside the sandbox [docs/sandbox.md](docs/sandbox.md) describes. The `quick-fix` and `feature` workflows ship with it. [docs/roadmap.md](docs/roadmap.md) says what each milestone makes possible.

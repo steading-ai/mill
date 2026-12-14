@@ -3,11 +3,10 @@
 #
 # This file is for trying mill and setting it up quickly with Docker or
 # Podman, not a production deployment: copy it and adapt it to your host.
-# Renovate moves the images below as new releases come out. A new
-# PostgreSQL major cannot open the data directory of the one before it, so
-# a stack started from an earlier copy keeps the PostgreSQL it was started
-# with until you carry its volumes across, with pg_upgrade or a dump and
-# restore.
+# Every image is pinned by digest. A new PostgreSQL major cannot open the
+# data directory of the one before it, so a stack keeps the PostgreSQL it
+# was started with until you carry its volumes across, with pg_upgrade or
+# a dump and restore.
 #
 # Put the variables this file reads in an env file and start the stack:
 #
