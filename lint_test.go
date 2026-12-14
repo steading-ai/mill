@@ -13,7 +13,7 @@ import (
 
 var _ = Describe("Lint and package boundaries", Label("unit", "slow"), func() {
 	It("make lint passes on the current tree", Serial, func() {
-		Expect(makeTarget(checkout(), "lint")).To(gexec.Exit(0))
+		Expect(makeTarget(repoCheckout(), "lint")).To(gexec.Exit(0))
 	})
 
 	It("os/exec is imported only under internal/workspace", func() {
@@ -49,7 +49,7 @@ var _ = Describe("Lint and package boundaries", Label("unit", "slow"), func() {
 
 	It("The forbidigo rule guards the workspace chokepoint", Serial, func() {
 		By("given a file internal/run/x.go that calls exec.Command")
-		dir := checkout()
+		dir := repoCheckout()
 		writeFile(dir, "internal/run/x.go",
 			"package run\n\nimport \"os/exec\"\n\n// X spawns a process outside the workspace chokepoint.\nfunc X() error { return exec.Command(\"true\").Run() }\n")
 
@@ -67,7 +67,7 @@ var _ = Describe("Lint and package boundaries", Label("unit", "slow"), func() {
 
 	It("Specs stay in Ginkgo", Serial, func() {
 		By(`given a test file that is not a suite bootstrap importing "testing"`)
-		dir := checkout()
+		dir := repoCheckout()
 		writeFile(dir, "internal/version/helper_test.go",
 			"package version_test\n\nimport \"testing\"\n\nvar _ = func(t *testing.T) { t.Helper() }\n")
 
@@ -84,7 +84,7 @@ var _ = Describe("Lint and package boundaries", Label("unit", "slow"), func() {
 
 	It("make lint still refuses generated code that lags its proto", Serial, func() {
 		By("given a proto whose generated code has not been rewritten")
-		dir := checkout()
+		dir := repoCheckout()
 		path := filepath.Join(dir, "proto/harness/v1/harness.proto")
 		source, err := os.ReadFile(path)
 		Expect(err).NotTo(HaveOccurred())
@@ -102,7 +102,7 @@ var _ = Describe("Lint and package boundaries", Label("unit", "slow"), func() {
 
 	It("Only the domain layer may reach the store", Serial, func() {
 		By(`given a file under "internal/worker" importing "internal/store"`)
-		dir := checkout()
+		dir := repoCheckout()
 		writeFile(dir, "internal/worker/worker.go",
 			"package worker\n\nimport \"github.com/steading-ai/mill/internal/store\"\n\n// Fenced reaches the store directly.\nvar Fenced = store.ErrFenced\n")
 

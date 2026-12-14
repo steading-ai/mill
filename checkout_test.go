@@ -30,6 +30,21 @@ func checkout() string {
 	return dir
 }
 
+// repoCheckout is checkout, made a git repository with no commits. make lint
+// runs jactionlint, which finds the workflows and their actions.lock from
+// the repository root and refuses to run outside one. The repository holds
+// no history, so nothing the Makefile reads from git changes.
+func repoCheckout() string {
+	GinkgoHelper()
+	dir := checkout()
+	cmd := exec.Command("git", "init", "--quiet", dir)
+	cmd.Env = testsupport.ScratchEnv()
+	session, err := gexec.Start(cmd, GinkgoWriter, GinkgoWriter)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(session.Wait(time.Minute)).To(gexec.Exit(0))
+	return dir
+}
+
 // trustConfig lets mise read the copied mise.toml at its new path, so the
 // tools make invokes in the copy resolve to the pinned versions. Trust is
 // per path; it is withdrawn when the copy is removed.
