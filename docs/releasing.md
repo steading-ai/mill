@@ -17,9 +17,11 @@ A repository that has released before has all of this.
 
 2. Create an [environment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) named `release`, whose deployment branches and tags are limited to the branch `main` and the tags `v*`. Give it the four identifiers `release-notes.yml` exchanges the job's identity with: `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID` and `ANTHROPIC_WORKSPACE_ID`, as variables. None is a secret. They are skift's: its federation rule admits any workflow in the `steading-ai` organization. [skift's releasing guide](https://github.com/steading-ai/skift/blob/main/docs/releasing.md#set-the-repository-up-once) says how to write a rule of your own.
 
-3. For the dispatch to pkgs.stead.ing, give the repository the steading-pkgs-dispatch App's client id as the variable `PKGS_DISPATCH_CLIENT_ID`, and its private key as the secret `PKGS_DISPATCH_PRIVATE_KEY`. Until the variable is set, `release.yml` skips the dispatch, and pkgs.stead.ing picks a release up at its next scheduled sync.
+3. List mill in [pkgs.stead.ing's `components.toml`](https://github.com/steading-ai/pkgs.stead.ing/blob/main/components.toml), naming this repository, `.github/workflows/release.yml` and the image `ghcr.io/steading-ai/mill`. pkgs.stead.ing takes nothing it does not list.
 
-4. List mill in [pkgs.stead.ing's `components.toml`](https://github.com/steading-ai/pkgs.stead.ing/blob/main/components.toml), naming this repository, `.github/workflows/release.yml` and the image `ghcr.io/steading-ai/mill`. pkgs.stead.ing takes nothing it does not list.
+4. On the [`ghcr.io/steading-ai/mill` package's settings page](https://github.com/orgs/steading-ai/packages/container/mill/settings), make the package public, so that anyone can pull the image, `verify-release.yml` included. Under **Manage Actions access**, add `steading-ai/pkgs.stead.ing` with the role **Write**, so that its `publish` workflow can move `stable`, `latest` and `X.Y`. Without that access, its `images` job fails once a mill build first reaches `stable`. GitHub has no API for either setting.
+
+5. Optionally, give the repository the steading-pkgs-dispatch App's client id as the variable `PKGS_DISPATCH_CLIENT_ID`, and its private key as the secret `PKGS_DISPATCH_PRIVATE_KEY`. `release.yml` then starts pkgs.stead.ing's sync as soon as a release is published. Without them, the dispatch is skipped, and pkgs.stead.ing's schedule picks the release up within 15 minutes.
 
 ## Choose the version
 
