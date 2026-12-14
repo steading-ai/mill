@@ -102,10 +102,14 @@ jobs:
 
       - run: make lint
 
+      # Without the session bus, so the local workspace's probe picks
+      # process-group mode: its step-boundary specs fail in scope mode,
+      # which this runner's systemd --user session would otherwise select
+      # (mill#15). Remove the unset with that fix.
       - name: make test
         env:
           MILL_SKIFT_REPO: ${{ runner.temp }}/skift
-        run: make test
+        run: env -u DBUS_SESSION_BUS_ADDRESS make test
 
       # What this tree's contract would break for a client generated from
       # main: a report, never a gate (proto/README.md). The checkout has

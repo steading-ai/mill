@@ -73,7 +73,7 @@ var _ = Describe("The check workflow", Label("unit"), func() {
 
 	It("runs the commit gate and every spec, and fails a spec whose fixture cannot start", func() {
 		Expect(text).To(MatchRegexp(`(?m)^\s+- run: make lint$`))
-		Expect(text).To(MatchRegexp(`(?m)^\s+run: make test$`))
+		Expect(text).To(MatchRegexp(`(?m)^\s+run: (env -u DBUS_SESSION_BUS_ADDRESS )?make test$`))
 		env, ok := doc["env"].(map[string]any)
 		Expect(ok).To(BeTrue())
 		Expect(env).To(HaveKeyWithValue("MILL_REQUIRE_FIXTURES", "1"))
