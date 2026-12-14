@@ -106,6 +106,7 @@ lint:
 	golangci-lint run ./...
 	buf lint
 	sqlc vet
+	jactionlint
 	$(MAKE) --no-print-directory check-generated
 	$(MAKE) --no-print-directory typecheck-ts
 

@@ -15,9 +15,7 @@ on:
   push:
     branches: [main]
 
-permissions:
-  contents: read
-  packages: write
+permissions: {}
 
 # A later push supersedes an earlier one's image; the tags it moves are
 # the later commit's anyway.
@@ -29,6 +27,9 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v7.0.1
         with:

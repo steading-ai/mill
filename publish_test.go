@@ -43,8 +43,14 @@ var _ = Describe("The publish workflow", Label("unit"), func() {
 		Expect(branches).To(ConsistOf("main"))
 	})
 
-	It("authenticates with GITHUB_TOKEN alone, under packages: write", func() {
-		Expect(doc["permissions"]).To(Equal(map[string]interface{}{
+	It("authenticates with GITHUB_TOKEN alone, granting packages: write to its one job", func() {
+		Expect(doc["permissions"]).To(Equal(map[string]interface{}{}))
+		jobs, ok := doc["jobs"].(map[string]interface{})
+		Expect(ok).To(BeTrue(), "`jobs` is a mapping")
+		Expect(jobs).To(HaveLen(1))
+		job, ok := jobs["publish"].(map[string]interface{})
+		Expect(ok).To(BeTrue(), "`jobs.publish` is a mapping")
+		Expect(job["permissions"]).To(Equal(map[string]interface{}{
 			"contents": "read",
 			"packages": "write",
 		}))
