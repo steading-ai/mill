@@ -809,14 +809,28 @@ func (f *fixture) expire(ctx context.Context, leaseID string) {
 		skiftv1.ReleaseReason_RELEASE_REASON_PREEMPTED, "spec: forcing expiry")).To(Succeed())
 }
 
-// reclaim is a second client taking the node, and returns its lease id.
+// reclaim is a second client taking the node, and returns its lease id. The
+// run under test wants the node back too: its heartbeat can reclaim between
+// the expiry and this claim, so each refusal takes the lease away again until
+// this client is the one that holds it.
 func (f *fixture) reclaim(ctx context.Context) string {
 	GinkgoHelper()
 	other := skift.New(f.skift.HTTPClient(), f.skift.BaseURL(), project,
 		skift.WithAgentRef("other@host"), skift.WithSessionRef("other"))
-	claimed, err := other.Claim(ctx, f.nodeRef)
-	Expect(err).NotTo(HaveOccurred())
-	return claimed.Lease.GetId()
+	var taken string
+	Eventually(func() error {
+		claimed, err := other.Claim(ctx, f.nodeRef)
+		if err == nil {
+			taken = claimed.Lease.GetId()
+			return nil
+		}
+		if lease := f.leaseOf(ctx); lease != nil {
+			_ = f.client.Release(ctx, lease.GetId(),
+				skiftv1.ReleaseReason_RELEASE_REASON_PREEMPTED, "spec: forcing expiry")
+		}
+		return err
+	}, 10*time.Second, 5*time.Millisecond).Should(Succeed())
+	return taken
 }
 
 // cancelRun asks the run's worker to stop at its next heartbeat.

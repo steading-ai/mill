@@ -234,7 +234,7 @@ var _ = Describe("A fenced heartbeat whose reclaim fails", Label(testsupport.DBL
 		Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_STOPPED))
 		Expect(f.runOf(ctx).GetLeaseId()).To(BeEmpty())
 		Expect(f.leaseOf(ctx).GetId()).To(Equal(second), "the node stays with whoever won it")
-		Expect(f.releases(ctx)).To(Equal([]string{"preempted: spec: forcing expiry"}),
+		Expect(f.releases(ctx)).To(HaveEach("preempted: spec: forcing expiry"),
 			"a fenced worker releases nothing in skift, and never as a crash")
 	})
 
