@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"connectrpc.com/connect"
@@ -137,7 +136,7 @@ func runServe(cmd *cobra.Command, opts serveOptions) error {
 		return fmt.Errorf("mill serve: %w", err)
 	}
 
-	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
+	ctx, stop := signal.NotifyContext(cmd.Context(), askingToStop()...)
 	defer stop()
 
 	// Migrations run before anything listens: the schema the handlers were
@@ -275,7 +274,7 @@ func runServe(cmd *cobra.Command, opts serveOptions) error {
 			"projects", opts.worker.projects, "labels", opts.worker.labels, "concurrency", opts.worker.concurrency)
 		signals, stopSignalling := stopSignals()
 		defer stopSignalling()
-		go func() { worked <- supervise(cmd.Context(), worker, opts.worker.grace, signals) }()
+		go func() { worked <- supervise(cmd.Context(), worker, opts.worker.grace, cleanupWindow, signals) }()
 	} else {
 		worked <- nil
 	}
@@ -359,7 +358,7 @@ func workerForgeResolver(opts *workOptions) func(context.Context) (forge.Forge, 
 			return nil, "", "", fmt.Errorf("the mill holds no forge credential: deliver %s to the credential store or set $%s",
 				forgeCredentialName, forgeTokenEnv)
 		}
-		f, repositoryURL, err := resolveForgeProject(ctx, opts.run.skiftSocket, projects[0], opts.run.forge)
+		f, repositoryURL, err := resolveForgeProject(ctx, opts.run.skiftAt, projects[0], opts.run.forge)
 		if err != nil {
 			return nil, "", "", err
 		}
@@ -374,7 +373,7 @@ func workerForgeResolver(opts *workOptions) func(context.Context) (forge.Forge, 
 // several was started with.
 func retireBranchResolver(opts *workOptions) func(ctx context.Context, project, branch, comment string) (string, error) {
 	return func(ctx context.Context, project, branch, comment string) (string, error) {
-		f, _, err := resolveForgeProject(ctx, opts.run.skiftSocket, project, opts.run.forge)
+		f, _, err := resolveForgeProject(ctx, opts.run.skiftAt, project, opts.run.forge)
 		if err != nil {
 			return "", err
 		}

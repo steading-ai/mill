@@ -185,7 +185,6 @@ var _ = Describe("Resume after a run died early", Label(testsupport.DBLabel), fu
 		runner := f.runner(func(o *run.Options) {
 			o.Workflow = "feature"
 			o.WorkflowDir = mustAbs(featureDir)
-			o.TTL = 3 * interval
 			o.Interval = interval
 			o.Grace = grace
 		})
@@ -234,7 +233,6 @@ func (f *fixture) cancelledTurn(ctx context.Context, script fake.Script) string 
 
 	f.script(script)
 	runner := f.runner(func(o *run.Options) {
-		o.TTL = 3 * interval
 		o.Interval = interval
 		o.Grace = grace
 	})

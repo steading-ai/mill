@@ -302,14 +302,16 @@ var _ = Describe("The GitLab forge adapter", Label("unit"), func() {
 			Expect(order).To(Equal([]string{"note", "close"}))
 		})
 
-		It("leaves a merge request that is already merged alone", func(ctx context.Context) {
+		It("leaves a merge request that is already merged alone, with no note", func(ctx context.Context) {
 			api.on(http.MethodGet, escaped+"/merge_requests", http.StatusOK, "merge_requests_squash_merged.json")
+			api.on(http.MethodPost, escaped+"/merge_requests/7/notes", http.StatusCreated, "note_created.json")
 			api.on(http.MethodGet, escaped+"/merge_requests/7", http.StatusOK, "merge_request_squash_merged.json")
 
 			pr, err := client.PR(ctx, branch)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(client.ClosePR(ctx, pr, "")).To(Succeed())
+			Expect(client.ClosePR(ctx, pr, "Superseded: the run was restarted.")).To(Succeed())
 
+			Expect(api.count(http.MethodPost, escaped+"/merge_requests/7/notes")).To(BeZero())
 			Expect(api.count(http.MethodPut, escaped+"/merge_requests/7")).To(BeZero())
 		})
 	})
@@ -455,6 +457,25 @@ var _ = Describe("The GitLab forge adapter", Label("unit"), func() {
 			Expect(merged.Merged()).To(BeTrue())
 			Expect(api.count(http.MethodGet, escaped+"/merge_requests/7")).To(Equal(2),
 				"the head is read once, from the merge request, and mergeability once more before merging")
+		})
+
+		It("reads one merge request by number, without asking about its branch", func(ctx context.Context) {
+			api.on(http.MethodGet, escaped+"/merge_requests", http.StatusOK, "merge_requests_open.json")
+			api.on(http.MethodGet, escaped+"/merge_requests/8", http.StatusOK, "merge_request_merged.json")
+
+			pr, err := client.PRByNumber(ctx, 8)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(pr.Merged()).To(BeTrue())
+			Expect(pr.Branch).To(Equal(branch))
+			Expect(api.count(http.MethodGet, escaped+"/merge_requests")).To(Equal(1), "the one read, and no listing")
+		})
+
+		It("says a fast-forwarded merge request merged, though GitLab names no merge commit", func(ctx context.Context) {
+			api.on(http.MethodGet, escaped+"/merge_requests/7", http.StatusOK, "merge_request_fast_forward.json")
+
+			pr, err := client.PRByNumber(ctx, 7)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(pr.Merged()).To(BeTrue())
 		})
 
 		It("refuses to read a merge commit before the merge", func(ctx context.Context) {

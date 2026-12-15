@@ -476,7 +476,9 @@ type fixtureForge struct {
 	// conflict's own catch-up produces, say — uses this rather than checksAt,
 	// which cannot tell one call from the next.
 	checksQueue []forge.Status
-	checks      int
+	// checksErr is the forge refusing to say anything about a head's checks.
+	checksErr error
+	checks    int
 	// headSHA is the pull request's HeadSHA once a commit has landed, kept
 	// in step with the branch by setHead: what a real forge's own index
 	// would do on its own once a push reached it, and what this fixture has
@@ -505,6 +507,15 @@ type fixtureForge struct {
 	// cleared — a forge that refuses to delete the branch, without a real
 	// forge to script it through.
 	deleteBranchErr error
+	// prErr, when set, is what PR and PRByNumber answer: a forge that cannot
+	// be asked.
+	prErr error
+	// newest, when set, is a pull request someone else has on the run's
+	// branch, and what PR answers for it, as a real forge does for one that
+	// is open or was touched last. pr is still there under its own number.
+	newest forge.PullRequest
+	// closed is the number of every pull request ClosePR was asked to close.
+	closed []int
 }
 
 // mergeCalls is how many times the forge was asked to merge the pull
@@ -547,6 +558,12 @@ func (f *fixtureForge) OpenPR(_ context.Context, request forge.OpenPRRequest) (f
 func (f *fixtureForge) PR(_ context.Context, branch string) (forge.PullRequest, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.prErr != nil {
+		return forge.PullRequest{}, f.prErr
+	}
+	if f.newest.Number != 0 {
+		return f.newest, nil
+	}
 	if f.pr.URL == "" {
 		f.pr = forge.PullRequest{
 			Number: 1, URL: "https://forge.test/mill/merge_requests/1",
@@ -557,6 +574,20 @@ func (f *fixtureForge) PR(_ context.Context, branch string) (forge.PullRequest, 
 		f.pr.HeadSHA = f.headSHA
 	}
 	return f.pr, nil
+}
+
+func (f *fixtureForge) PRByNumber(_ context.Context, number int) (forge.PullRequest, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.prErr != nil {
+		return forge.PullRequest{}, f.prErr
+	}
+	for _, pr := range []forge.PullRequest{f.pr, f.newest} {
+		if pr.Number == number {
+			return pr, nil
+		}
+	}
+	return forge.PullRequest{}, fmt.Errorf("fixtureForge: no pull request numbered %d", number)
 }
 
 // setHead is a commit landing on the branch becoming this forge's idea of
@@ -573,6 +604,9 @@ func (f *fixtureForge) Checks(context.Context, string) (forge.Status, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.checks++
+	if f.checksErr != nil {
+		return "", f.checksErr
+	}
 	if len(f.checksQueue) > 0 {
 		status := f.checksQueue[0]
 		f.checksQueue = f.checksQueue[1:]
@@ -632,7 +666,10 @@ func (f *fixtureForge) Merge(_ context.Context, pr forge.PullRequest) (forge.Pul
 func (f *fixtureForge) ClosePR(_ context.Context, pr forge.PullRequest, comment string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.pr.State = "closed"
+	if pr.Number == f.pr.Number {
+		f.pr.State = "closed"
+	}
+	f.closed = append(f.closed, pr.Number)
 	f.comments = append(f.comments, comment)
 	return nil
 }
@@ -659,6 +696,14 @@ func (f *fixtureForge) MergeCommit(_ context.Context, pr forge.PullRequest) (str
 }
 
 var _ forge.Forge = (*fixtureForge)(nil)
+
+// refusingForge is the fixture's forge as a process with no credential for it
+// sees it: every read of a pull request is refused.
+type refusingForge struct{ *fixtureForge }
+
+func (refusingForge) PR(context.Context, string) (forge.PullRequest, error) {
+	return forge.PullRequest{}, errors.New("no credential for this repository")
+}
 
 // seedTarget commits one file directly onto the origin's default branch,
 // standing in for another run's PR merging into main while this one is still
@@ -772,14 +817,28 @@ func (f *fixture) expire(ctx context.Context, leaseID string) {
 		skiftv1.ReleaseReason_RELEASE_REASON_PREEMPTED, "spec: forcing expiry")).To(Succeed())
 }
 
-// reclaim is a second client taking the node, and returns its lease id.
+// reclaim is a second client taking the node, and returns its lease id. The
+// run under test wants the node back too: its heartbeat can reclaim between
+// the expiry and this claim, so each refusal takes the lease away again until
+// this client is the one that holds it.
 func (f *fixture) reclaim(ctx context.Context) string {
 	GinkgoHelper()
 	other := skift.New(f.skift.HTTPClient(), f.skift.BaseURL(), project,
 		skift.WithAgentRef("other@host"), skift.WithSessionRef("other"))
-	claimed, err := other.Claim(ctx, f.nodeRef)
-	Expect(err).NotTo(HaveOccurred())
-	return claimed.Lease.GetId()
+	var taken string
+	Eventually(func() error {
+		claimed, err := other.Claim(ctx, f.nodeRef)
+		if err == nil {
+			taken = claimed.Lease.GetId()
+			return nil
+		}
+		if lease := f.leaseOf(ctx); lease != nil {
+			_ = f.client.Release(ctx, lease.GetId(),
+				skiftv1.ReleaseReason_RELEASE_REASON_PREEMPTED, "spec: forcing expiry")
+		}
+		return err
+	}, 10*time.Second, 5*time.Millisecond).Should(Succeed())
+	return taken
 }
 
 // cancelRun asks the run's worker to stop at its next heartbeat.

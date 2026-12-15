@@ -83,8 +83,8 @@ var ErrCouldNotOpen = errors.New("run: could not open")
 // it is returned unchanged. Both the original error and ErrCouldNotOpen still
 // match errors.Is on the result.
 func couldNotOpen(err error) error {
-	if err == nil {
-		return nil
+	if err == nil || errors.Is(err, errReleased) {
+		return err
 	}
 	return fmt.Errorf("%w: %w", ErrCouldNotOpen, err)
 }
@@ -332,6 +332,7 @@ type Gateway interface {
 // every other run learns it by being claimed again after the gate closed.
 type Answerer interface {
 	// Answer puts the ask to the person and reports whether they approved.
+	// ctx ending withdraws the question, and Answer returns its error.
 	Answer(ctx context.Context, ask Ask) (bool, error)
 }
 
@@ -403,6 +404,9 @@ type state struct {
 	// goroutine writes it when a fenced heartbeat wins the node back. Both
 	// happen concurrently, so this is atomic rather than a plain string.
 	lease atomic.Pointer[string]
+	// held is how long that lease is known to last. Only the heartbeat's
+	// goroutine touches it once the heartbeat has started.
+	held hold
 	// skift is the run's own skift client, scoped to the project the claim
 	// landed in — the worker's own client when the claim carried none (a
 	// skift older than the project field). Every write and gate read this
@@ -478,6 +482,9 @@ type state struct {
 	// of its own, `mill-step-<ordinal>.slice`. It advances per attempt: a
 	// retry is a fresh slice, because the previous attempt's was reaped.
 	ordinal int
+	// completing is set before the patch that completes the node is sent.
+	// From then on only skift knows whether the node is done.
+	completing bool
 }
 
 // leaseID is the lease every write this run makes presents right now.
@@ -535,9 +542,15 @@ func (s *state) attemptsAt(detail *millv1.InspectResponse, step string, attempt 
 	return counted
 }
 
-// Execute drives one node from a claim to a result. It is docs/ledger.md
-// §Resume, and every stage below is a line of it.
+// Execute drives one node from a claim to a result, with nothing to ask it
+// to stop. `mill run` goes through [Single], which can be asked.
 func (r *Runner) Execute(ctx context.Context, nodeRef string) error {
+	return settled(r.executeNode(ctx, nodeRef, nil))
+}
+
+// executeNode claims one node and drives it. It is docs/ledger.md §Resume, and
+// every stage below is a line of it. draining is [Runner.ExecuteClaimed]'s.
+func (r *Runner) executeNode(ctx context.Context, nodeRef string, draining <-chan struct{}) error {
 	node, err := r.options.Skift.Node(ctx, nodeRef)
 	if err != nil {
 		return err
@@ -565,11 +578,28 @@ func (r *Runner) Execute(ctx context.Context, nodeRef string) error {
 		return err
 	}
 
-	claimed, err := r.options.Skift.Claim(ctx, nodeRef)
+	// A claim cut off by a kill may have landed all the same, with nobody
+	// left who knows its lease.
+	claiming, heard := outliving(ctx)
+	claimed, err := r.options.Skift.Claim(claiming, nodeRef)
+	heard()
 	if err != nil {
 		return err
 	}
-	return r.drive(ctx, claimed, nil)
+	// A stop that landed as the claim did: nothing has been written yet, so
+	// the node simply returns to the ready set.
+	select {
+	case <-draining:
+		releasing, cancel := stopping(ctx)
+		defer cancel()
+		if err := r.options.Skift.Release(releasing, claimed.Lease.GetId(),
+			skiftv1.ReleaseReason_RELEASE_REASON_PREEMPTED, "drain"); err != nil {
+			return err
+		}
+		return errReleased
+	default:
+	}
+	return r.drive(ctx, claimed, draining)
 }
 
 // ExecuteClaimed drives a node `ClaimNext` has already claimed, which is the
@@ -580,10 +610,18 @@ func (r *Runner) Execute(ctx context.Context, nodeRef string) error {
 //
 // draining is closed when the process has been asked to shut down. The run
 // then releases the lease `preempted`/`drain` at the next step boundary with
-// no attempt aborted, and stays resumable. Nil never fires, which is what
-// `mill run` passes.
+// no attempt aborted, and stays resumable. Nil never fires.
 func (r *Runner) ExecuteClaimed(ctx context.Context, claimed *skift.Claimed, draining <-chan struct{}) error {
-	return r.drive(ctx, claimed, draining)
+	return settled(r.drive(ctx, claimed, draining))
+}
+
+// settled is a drive's outcome for a caller that has no use for the
+// difference between a run that finished and one that gave its lease back.
+func settled(err error) error {
+	if errors.Is(err, errReleased) {
+		return nil
+	}
+	return err
 }
 
 // drive is the run loop proper: everything from a held lease to a result.
@@ -594,6 +632,7 @@ func (r *Runner) drive(ctx context.Context, claimed *skift.Claimed, draining <-c
 		retried:  map[string]int64{},
 		draining: draining,
 		process:  ctx,
+		held:     holdOf(claimed),
 	}
 	s.setLease(claimed.Lease.GetId())
 	if claimed.Project != nil {
@@ -651,10 +690,11 @@ func (r *Runner) drive(ctx context.Context, claimed *skift.Claimed, draining <-c
 // A done node with the run's own complete request id on record is the
 // crash window of Invariant 11 — the completing patch landed and store.Done
 // did not — and the run is marked done under the lease the ledger still
-// holds, which is the one that sent the patch. A done node with no such id
-// was completed by someone else, and a dropped node was dropped underneath
-// the run; both fail the run with the reason on the event, after every
-// open attempt is aborted so no token outlives it. Skift's fence means a
+// holds, which is the one that sent the patch. Otherwise the node was closed
+// by someone else, and what that means is the forge's to say: a run whose
+// pull request merged delivered, however the merge came about, and is done;
+// any other fails with the reason on the event. Both come after every open
+// attempt is aborted, so no token outlives the run. Skift's fence means a
 // node is closed underneath a run only while the run holds no live lease,
 // which is why the write presents none: there is no lease to compare
 // against, and the row lock alone serialises it (Invariant 9's leaseless
@@ -665,13 +705,20 @@ func (r *Runner) drive(ctx context.Context, claimed *skift.Claimed, draining <-c
 // pull request. A run that delivered has a merged pull request to leave
 // alone, and a run that never chose a workflow pushed nothing. Neither
 // cleanup failing fails the reconciliation: the ledger is right, and the
-// host's reconciliation pass finishes what this could not.
+// host's reconciliation pass finishes what this could not. A forge that
+// cannot say whether the pull request merged does fail it, before anything
+// is written: the ending is terminal, so it waits for an answer.
 func (r *Runner) reconcileClosed(ctx context.Context, run *millv1.Run, node *skiftv1.Node) (string, error) {
 	ref := node.GetReference()
 	switch run.GetStatus() {
 	case millv1.RunStatus_RUN_STATUS_DONE, millv1.RunStatus_RUN_STATUS_FAILED, millv1.RunStatus_RUN_STATUS_ABANDONED:
 		r.printf("%s is already %s\n", ref, domain.RunStatusName(run.GetStatus()))
 		return "already " + domain.RunStatusName(run.GetStatus()), nil
+	}
+
+	repo, repoErr := r.repositoryOf(ctx, run.GetNodeRef())
+	if repoErr != nil {
+		r.options.Log.Debug("no repository for the closed node's run", "run", run.GetId(), "error", repoErr)
 	}
 
 	var action, reason string
@@ -693,25 +740,35 @@ func (r *Runner) reconcileClosed(ctx context.Context, run *millv1.Run, node *ski
 		return "", fmt.Errorf("%w: %s is open; nothing to reconcile", ErrRefused, ref)
 	}
 	if action == "failed" {
+		merged, err := r.mergedPullRequest(ctx, run, repo, repoErr)
+		if err != nil {
+			return "", err
+		}
+		if merged != "" {
+			action, reason = "done", "pull request merged outside the run"
+		}
 		if _, err := call(ctx, r.options.Store.AbortOpenStepRuns, &millv1.AbortOpenStepRunsRequest{
 			RunId:  run.GetId(),
 			Reason: reason,
 		}); err != nil {
 			return "", err
 		}
-		if _, err := call(ctx, r.options.Store.Fail, &millv1.FailRequest{
-			RunId:  run.GetId(),
-			Reason: reason,
-		}); err != nil {
-			return "", err
+		if merged != "" {
+			if _, err := call(ctx, r.options.Store.Done, &millv1.DoneRequest{RunId: run.GetId()}); err != nil {
+				return "", err
+			}
+			r.printf("%s: run %s done: %s merged outside the run\n", ref, run.GetId(), merged)
+		} else {
+			if _, err := call(ctx, r.options.Store.Fail, &millv1.FailRequest{
+				RunId:  run.GetId(),
+				Reason: reason,
+			}); err != nil {
+				return "", err
+			}
+			r.printf("%s: run %s failed: %s\n", ref, run.GetId(), reason)
 		}
-		r.printf("%s: run %s failed: %s\n", ref, run.GetId(), reason)
 	}
 
-	repo, err := r.repositoryOf(ctx, run.GetNodeRef())
-	if err != nil {
-		r.options.Log.Debug("no repository for the closed node's run", "run", run.GetId(), "error", err)
-	}
 	r.discardWorkspace(ctx, run, repo)
 	if action == "failed" && run.GetWorkflowId() != "" {
 		comment := fmt.Sprintf("Closed: run %s of %s ended because its %s (%s).",
@@ -721,6 +778,51 @@ func (r *Runner) reconcileClosed(ctx context.Context, run *millv1.Run, node *ski
 		}
 	}
 	return action, nil
+}
+
+// mergedPullRequest is the URL of the run's pull request when the forge says
+// it merged, and empty when it did not or the run never opened one. The pull
+// request is the one a `url` step of this run recorded, read by its number:
+// asked about the branch, the forge can answer with a pull request a person
+// opened after that one merged, or with an earlier generation's.
+func (r *Runner) mergedPullRequest(ctx context.Context, run *millv1.Run, repo Repository, repoErr error) (string, error) {
+	detail, err := call(ctx, r.options.Store.Inspect, &millv1.InspectRequest{Id: run.GetId()})
+	if err != nil {
+		return "", err
+	}
+	var opened string
+	for _, step := range detail.GetSteps() {
+		if url := step.GetEvidence().GetUrl(); url != "" {
+			opened = url
+		}
+	}
+	if opened == "" {
+		return "", nil
+	}
+	if repoErr != nil {
+		return "", fmt.Errorf("asking whether %s merged: %w", opened, repoErr)
+	}
+	if repo.Forge == nil {
+		return "", nil
+	}
+	number, err := forge.PRNumber(opened)
+	if err != nil {
+		return "", err
+	}
+	pr, err := repo.Forge.PRByNumber(ctx, number)
+	if err != nil {
+		return "", fmt.Errorf("asking whether %s merged: %w", opened, err)
+	}
+	// A project pointed at another repository since has its own pull request
+	// with this number, and what became of that one says nothing.
+	if pr.Branch != run.GetBranch() {
+		return "", fmt.Errorf("asking whether %s merged: the forge's number %d is for the branch %q, not %q",
+			opened, number, pr.Branch, run.GetBranch())
+	}
+	if !pr.Merged() {
+		return "", nil
+	}
+	return opened, nil
 }
 
 // repositoryOf resolves the repository of the project a qualified node
@@ -1003,7 +1105,7 @@ func (r *Runner) stop(ctx context.Context, s *state, err error) error {
 		s.beat.stop()
 		if beatErr := s.beat.err(); beatErr != nil {
 			switch {
-			case cutOff(err):
+			case cutOff(err) && !s.completing:
 				// A cut-off call surviving this far is the heartbeat's
 				// cancellation reaching a call outside a session — a store
 				// write between steps, opening the workspace — which returned
@@ -1012,7 +1114,9 @@ func (r *Runner) stop(ctx context.Context, s *state, err error) error {
 				// or a shutdown is written as one, never released as a crash.
 				// errReleased and an already-resolved ErrFenced are outcomes
 				// stopped() already computed, and neither is a cut-off call,
-				// so they pass through untouched.
+				// so they pass through untouched. Neither is a completion cut
+				// off: the node may be done, so the run is left `running`, as
+				// a crash leaves it, for the next claim to catch up.
 				err = r.stopped(ctx, s)
 			case err == nil && !errors.Is(beatErr, errCancelled) && !errors.Is(beatErr, errShutdown):
 				// The walk finished, and the heartbeat failed on its way
@@ -1022,19 +1126,29 @@ func (r *Runner) stop(ctx context.Context, s *state, err error) error {
 			}
 		}
 	}
+	// A kill before the heartbeat started has nothing to raise errShutdown,
+	// and is written as the same shutdown.
+	killed := s.beat == nil && ctx.Err() != nil && cutOff(err)
+	if killed && s.run != nil {
+		err = r.shutdownStep(ctx, s)
+	}
 	if s.workspace != nil && err != nil {
 		// A failed run keeps its workspace: the next attempt reattaches it,
 		// and a human looking at what went wrong needs the tree.
 		r.options.Log.Debug("workspace retained", "run", s.run.GetId())
 	}
 	if err == nil || errors.Is(err, ErrFenced) || errors.Is(err, errReleased) {
-		if errors.Is(err, errReleased) {
-			return nil
-		}
 		return err
 	}
 	if lease := s.leaseID(); lease != "" {
-		if releaseErr := r.options.Skift.Release(ctx, lease, skiftv1.ReleaseReason_RELEASE_REASON_CRASH, err.Error()); releaseErr != nil {
+		reason, detail := skiftv1.ReleaseReason_RELEASE_REASON_CRASH, err.Error()
+		if killed && s.run == nil {
+			reason, detail = skiftv1.ReleaseReason_RELEASE_REASON_PREEMPTED, "shutdown"
+		}
+		// A kill cancels ctx, and the lease has to go back all the same.
+		releasing, cancel := stopping(ctx)
+		defer cancel()
+		if releaseErr := r.options.Skift.Release(releasing, lease, reason, detail); releaseErr != nil {
 			r.options.Log.Warn("releasing the lease after a failure", "error", releaseErr)
 		}
 	}

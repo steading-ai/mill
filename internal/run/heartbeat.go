@@ -7,7 +7,10 @@ import (
 	"sync"
 	"time"
 
+	"connectrpc.com/connect"
+
 	millv1 "github.com/steading-ai/mill/gen/mill/v1"
+	"github.com/steading-ai/mill/internal/skift"
 )
 
 // heartbeat holds the lease for the whole run, in a goroutine independent of
@@ -17,7 +20,9 @@ import (
 // single implement step can run an hour, so the worker — not the session —
 // renews, for as long as any step runs. A renewal refused is the signal to
 // stop: the step's context is cancelled, the run is abandoned locally, and
-// nothing further is written on either side.
+// nothing further is written on either side. A renewal that never got an
+// answer is not a refusal: it is tried again while the lease has time left
+// by [Runner.leaseLeft], and stops the run like a refusal once it does not.
 //
 // The same tick reads `cancel_requested` off the run, which is the only
 // polling the design allows and the only place a cancellation is noticed.
@@ -40,6 +45,30 @@ type heartbeat struct {
 	reason error
 }
 
+// heartbeatTimeout bounds one attempt at a renewal, and is the longest wait
+// before a failed one is tried again.
+const heartbeatTimeout = 10 * time.Second
+
+// hold is what this host knows of how long its lease lasts.
+type hold struct {
+	// asked is when the request that last took or renewed the lease was sent.
+	asked time.Time
+	// expires is the expiry skift answered with, by skift's clock.
+	expires time.Time
+}
+
+// holdOf is the hold a claim starts with.
+func holdOf(claimed *skift.Claimed) hold {
+	return hold{asked: claimed.Asked, expires: claimed.Lease.GetExpiresAt().AsTime()}
+}
+
+// age is how long ago the lease was last asked for. Go's monotonic clock can
+// stop while the host sleeps and the wall clock can be stepped back, so the
+// longer of the two readings is the one to believe.
+func (h hold) age(now time.Time) time.Duration {
+	return max(now.Sub(h.asked), now.Round(0).Sub(h.asked.Round(0)))
+}
+
 // startHeartbeat renews the lease until the returned heartbeat is stopped.
 func (r *Runner) startHeartbeat(ctx context.Context, s *state) *heartbeat {
 	stepCtx, cancel := context.WithCancel(ctx)
@@ -47,7 +76,10 @@ func (r *Runner) startHeartbeat(ctx context.Context, s *state) *heartbeat {
 
 	go func() {
 		defer close(h.done)
-		ticker := time.NewTicker(r.options.Interval)
+		// Ticking faster than the interval is what retries a failed renewal,
+		// and what notices that the host slept through one.
+		every := r.retryEvery()
+		ticker := time.NewTicker(every)
 		defer ticker.Stop()
 		for {
 			select {
@@ -61,6 +93,11 @@ func (r *Runner) startHeartbeat(ctx context.Context, s *state) *heartbeat {
 				}
 				return
 			case <-ticker.C:
+				// Half a tick of slack, so a renewal due on this tick is not
+				// put off to the next by the time the last one took to send.
+				if s.held.age(r.options.Now()) < r.options.Interval-every/2 {
+					continue
+				}
 				if err := r.beat(stepCtx, s); err != nil {
 					h.fail(killed(ctx, err))
 					return
@@ -81,29 +118,88 @@ func killed(ctx context.Context, err error) error {
 	return err
 }
 
-// beat is one tick: renew the lease, then read the cancel flag.
-func (r *Runner) beat(ctx context.Context, s *state) error {
-	if _, err := r.options.Skift.Heartbeat(ctx, s.leaseID(), r.options.TTL); err != nil {
-		if !isFenced(err) {
-			return err
-		}
+// retryEvery is how often the heartbeat looks at the lease.
+func (r *Runner) retryEvery() time.Duration {
+	return min(r.options.Interval, heartbeatTimeout)
+}
+
+// leaseLeft is how long the run may go on without another renewal. It ends
+// ahead of the lease by what a cancelled step may take to stop, so the step
+// is gone before skift can hand the node to another worker.
+//
+// The TTL is counted from when the renewal was sent, which needs no
+// agreement between this host's clock and skift's. Skift's own expiry only
+// ever shortens it, for a server that granted less than it was asked for.
+func (r *Runner) leaseLeft(s *state) time.Duration {
+	now := r.options.Now()
+	left := min(r.options.TTL-s.held.age(now), s.held.expires.Sub(now))
+	return left - min(r.options.Grace+heartbeatTimeout, r.options.TTL/3)
+}
+
+// unanswered reports whether a renewal failed without skift deciding
+// anything about the lease: it could not be reached, did not answer in time,
+// or broke while answering. Every other code is an answer.
+func unanswered(err error) bool {
+	switch connect.CodeOf(err) {
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeCanceled,
+		connect.CodeAborted, connect.CodeInternal, connect.CodeUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// beat is one heartbeat: renew the lease, then read the cancel flag.
+func (r *Runner) beat(stepCtx context.Context, s *state) error {
+	timeout := min(heartbeatTimeout, r.options.TTL/3)
+	if left := r.leaseLeft(s); left > 0 {
+		timeout = min(timeout, left)
+	}
+	ctx, cancel := context.WithTimeout(stepCtx, timeout)
+	defer cancel()
+
+	asked := r.options.Now()
+	lease, renewErr := r.options.Skift.Heartbeat(ctx, s.leaseID(), r.options.TTL)
+	switch {
+	case renewErr == nil:
+		s.held = hold{asked: asked, expires: lease.GetExpiresAt().AsTime()}
+	case isFenced(renewErr):
 		// A fenced renewal does not necessarily mean this run lost the
 		// race for the node: try to win it back before giving up.
-		if reclaimErr := r.reclaim(ctx, s); reclaimErr != nil {
+		if reclaimErr := r.reclaim(stepCtx, s); reclaimErr != nil {
 			return errors.Join(errReclaimFailed, ErrFenced, reclaimErr)
 		}
+		renewErr = nil
+	case stepCtx.Err() != nil || !unanswered(renewErr):
+		return renewErr
 	}
+
+	cancelled := r.cancelRequested(ctx, s)
+	switch left := r.leaseLeft(s); {
+	case cancelled:
+		return errCancelled
+	case renewErr == nil:
+		return nil
+	case left <= r.retryEvery():
+		// The next try would come too late to stop the step in time.
+		return renewErr
+	default:
+		r.options.Log.Warn("renewing the lease; trying again while it lasts",
+			"run", s.run.GetId(), "left", left, "error", renewErr)
+		return nil
+	}
+}
+
+// cancelRequested reads the run's cancel flag.
+func (r *Runner) cancelRequested(ctx context.Context, s *state) bool {
 	run, _, err := r.runByNode(ctx, s.node.GetId())
 	if err != nil {
 		// A store that cannot be read is not a reason to drop a lease that
-		// skift just renewed. The next tick asks again.
+		// is still live. The next heartbeat asks again.
 		r.options.Log.Warn("reading the run at a heartbeat", "error", err)
-		return nil
+		return false
 	}
-	if run.GetCancelRequested() {
-		return errCancelled
-	}
-	return nil
+	return run.GetCancelRequested()
 }
 
 // errReclaimFailed marks a fenced heartbeat whose reclaim did not win the
@@ -117,8 +213,11 @@ var errReclaimFailed = errors.New("run: reclaim failed")
 // step already in flight can keep running under a fresh lease instead of
 // being fenced. It succeeds only when nobody else holds the node: a claim
 // refused because another holder has it is left to the caller to fence on,
-// exactly as an unreclaimed fenced heartbeat does today.
+// exactly as an unreclaimed fenced heartbeat does today. It is bounded,
+// because the step is running without a lease until it answers.
 func (r *Runner) reclaim(ctx context.Context, s *state) error {
+	ctx, cancel := context.WithTimeout(ctx, heartbeatTimeout)
+	defer cancel()
 	claimed, err := s.skift.Claim(ctx, s.node.GetReference())
 	if err != nil {
 		r.options.Log.Warn("reclaiming a fenced node: claim refused",
@@ -135,6 +234,7 @@ func (r *Runner) reclaim(ctx context.Context, s *state) error {
 		return err
 	}
 	s.setLease(claimed.Lease.GetId())
+	s.held = holdOf(claimed)
 	r.options.Log.Debug("reclaimed a fenced node",
 		"node", s.node.GetReference(), "run", s.run.GetId(), "lease", claimed.Lease.GetId())
 	return nil
@@ -153,6 +253,8 @@ func (r *Runner) reclaim(ctx context.Context, s *state) error {
 // with a fenced error, which is exactly the outcome wanted — that worker's
 // row is left untouched (Invariant 9).
 func (r *Runner) reclaimFailedStep(ctx context.Context, s *state) error {
+	ctx, cancel := stopping(ctx)
+	defer cancel()
 	tolerateFenced := func(err error) error {
 		if err != nil && !isFenced(err) {
 			return err

@@ -10,11 +10,13 @@
 // administrator to install it, and the people this serves are engineers who
 // are not administrators of the organisations they work in; the token the
 // `gh` CLI holds after `gh auth login` is the one most of them already have.
-// So the credential is a token — a fine-grained personal access token, or
-// the OAuth token `gh auth token` prints — and it reaches the adapter the
-// way every forge credential does, through a [forge.Minter]: [Token] is that
-// minter for a token, and an App would be another minter beside it, minting
-// an installation token per call, with nothing in this file changing.
+// So the credential is a token — the OAuth token `gh auth token` prints, or
+// on a public repository a fine-grained personal access token — and it
+// reaches the adapter the way every forge credential does, through a
+// [forge.Minter]: [Token] is that minter for a token. An installation token
+// somebody else minted for an App works there too, for the hour until it
+// expires or is replaced; an App of the mill's own would be another minter
+// beside it, minting one per call, with nothing in this file changing.
 //
 // GitHub's vocabulary is closer to the design's than GitLab's, and the
 // mapping is still this package's whole job. A pull request that is closed
@@ -62,16 +64,17 @@ func Register(registry *forge.Registry, options ...Option) {
 	})
 }
 
-// Token is the minter for a token the person holds: a fine-grained personal
-// access token, or the OAuth token `gh auth token` prints. Both are sent
-// the same way, as a bearer, and both push through the same credential
-// helper, so the adapter does not ask which it was given. The username is
-// the placeholder GitHub documents for a token used as a password; the
-// token is what is checked.
+// Token is the minter for a token the person holds: a personal access token,
+// the OAuth token `gh auth token` prints, or a GitHub App's installation
+// token. All are sent the same way, as a bearer, and all push through the
+// same credential helper, so the adapter does not ask which it was given.
+// The username is the placeholder GitHub documents for a token used as a
+// password; the token is what is checked.
 //
-// This is the whole of the token method. A GitHub App is a second minter —
-// one that signs a JWT and exchanges it for an installation token per call
-// — registered in its place, and nothing in the adapter changes.
+// This is the whole of the token method. Minting for a GitHub App is a
+// second minter — one that signs a JWT and exchanges it for an installation
+// token per call — registered in its place, and nothing in the adapter
+// changes.
 func Token(token string) forge.Minter {
 	return forge.MinterFunc(func(context.Context, forge.Step) (forge.Credential, error) {
 		if strings.TrimSpace(token) == "" {
@@ -430,6 +433,20 @@ func (c *Client) PR(ctx context.Context, branch string) (forge.PullRequest, erro
 	return found[0].mapped(squash), nil
 }
 
+// PRByNumber is the pull request with that number, whatever its branch holds
+// now.
+func (c *Client) PRByNumber(ctx context.Context, number int) (forge.PullRequest, error) {
+	repository, err := c.repository(ctx)
+	if err != nil {
+		return forge.PullRequest{}, err
+	}
+	found, err := c.pull(ctx, number)
+	if err != nil {
+		return forge.PullRequest{}, err
+	}
+	return found.mapped(repository.mergeMethod() == "squash"), nil
+}
+
 // checkRuns is GitHub's answer for a commit's check runs.
 type checkRuns struct {
 	Total int `json:"total_count"`
@@ -457,6 +474,16 @@ type commitStatus struct {
 	TargetURL string `json:"target_url"`
 }
 
+// checkRuns reads a commit's check runs. A token that may not read them is a
+// *[PermissionError] and never an empty answer: what the token cannot see may
+// be red, and the commit statuses do not say.
+func (c *Client) checkRuns(ctx context.Context, sha string) (checkRuns, error) {
+	var runs checkRuns
+	err := c.call(ctx, http.MethodGet, c.path("commits", sha, "check-runs"),
+		url.Values{"per_page": {"100"}}, nil, &runs)
+	return runs, c.classify(err)
+}
+
 // Checks is what GitHub says about a commit, across both kinds of check it
 // has. A commit with no check runs and no statuses is [forge.Success]:
 // there is nothing to wait for and nothing to be red. Otherwise anything
@@ -465,9 +492,8 @@ func (c *Client) Checks(ctx context.Context, sha string) (forge.Status, error) {
 	if sha == "" {
 		return "", errors.New("github: checks are read for a commit")
 	}
-	var runs checkRuns
-	if err := c.call(ctx, http.MethodGet, c.path("commits", sha, "check-runs"),
-		url.Values{"per_page": {"100"}}, nil, &runs); err != nil {
+	runs, err := c.checkRuns(ctx, sha)
+	if err != nil {
 		return "", err
 	}
 	var statuses combinedStatus
@@ -547,9 +573,8 @@ func (c *Client) FailingChecks(ctx context.Context, sha string) ([]forge.CheckRe
 	if sha == "" {
 		return nil, errors.New("github: checks are read for a commit")
 	}
-	var runs checkRuns
-	if err := c.call(ctx, http.MethodGet, c.path("commits", sha, "check-runs"),
-		url.Values{"per_page": {"100"}}, nil, &runs); err != nil {
+	runs, err := c.checkRuns(ctx, sha)
+	if err != nil {
 		return nil, err
 	}
 	var statuses []commitStatus
@@ -746,19 +771,14 @@ func (c *Client) MergeCommit(ctx context.Context, pr forge.PullRequest) (string,
 }
 
 // ClosePR comments on a pull request and closes it without merging. The
-// comment goes first: a pull request that closes with no explanation is
-// the thing a person finds a week later and cannot account for. A pull
-// request already closed or merged is left as it is.
+// state is read first: a pull request already closed or merged is left as it
+// is, with no comment, because a "Closed" note on a merged pull request says
+// something that did not happen. For one that is open the comment goes before
+// the close: a pull request that closes with no explanation is the thing a
+// person finds a week later and cannot account for.
 func (c *Client) ClosePR(ctx context.Context, pr forge.PullRequest, comment string) error {
 	if pr.Number == 0 {
 		return errors.New("github: closing needs a pull request number")
-	}
-	if comment != "" {
-		if err := c.call(ctx, http.MethodPost,
-			c.path("issues", strconv.Itoa(pr.Number), "comments"), nil,
-			map[string]any{"body": comment}, nil); err != nil {
-			return err
-		}
 	}
 	current, err := c.pull(ctx, pr.Number)
 	if err != nil {
@@ -766,6 +786,13 @@ func (c *Client) ClosePR(ctx context.Context, pr forge.PullRequest, comment stri
 	}
 	if current.State != "open" {
 		return nil
+	}
+	if comment != "" {
+		if err := c.call(ctx, http.MethodPost,
+			c.path("issues", strconv.Itoa(pr.Number), "comments"), nil,
+			map[string]any{"body": comment}, nil); err != nil {
+			return err
+		}
 	}
 	return c.call(ctx, http.MethodPatch, c.path("pulls", strconv.Itoa(pr.Number)), nil,
 		map[string]any{"state": "closed"}, nil)

@@ -36,12 +36,12 @@ var _ = Describe("Supervising a worker", Label("unit"), func() {
 		Eventually(signals, time.Minute).Should(BeSent(syscall.SIGTERM))
 	}
 
-	BeforeEach(func() { signals = make(chan os.Signal, 2) })
+	BeforeEach(func() { signals = make(chan os.Signal, 3) })
 
 	It("the first signal asks the worker to stop, and a clean stop exits zero", func() {
 		worker := newFakeWorker()
 		done := make(chan error, 1)
-		go func() { done <- supervise(context.Background(), worker, patient, signals) }()
+		go func() { done <- supervise(context.Background(), worker, patient, patient, signals) }()
 
 		Eventually(worker.running, time.Minute).Should(BeClosed())
 		sigterm()
@@ -55,7 +55,7 @@ var _ = Describe("Supervising a worker", Label("unit"), func() {
 	It("a second signal inside the grace window kills the runs in flight", func() {
 		worker := newFakeWorker()
 		done := make(chan error, 1)
-		go func() { done <- supervise(context.Background(), worker, patient, signals) }()
+		go func() { done <- supervise(context.Background(), worker, patient, patient, signals) }()
 
 		Eventually(worker.running, time.Minute).Should(BeClosed())
 		sigterm()
@@ -71,7 +71,7 @@ var _ = Describe("Supervising a worker", Label("unit"), func() {
 	It("the grace window elapsing kills them too, and being killed exits non-zero", func() {
 		worker := newFakeWorker()
 		done := make(chan error, 1)
-		go func() { done <- supervise(context.Background(), worker, 100*time.Millisecond, signals) }()
+		go func() { done <- supervise(context.Background(), worker, 100*time.Millisecond, patient, signals) }()
 
 		Eventually(worker.running, time.Minute).Should(BeClosed())
 		sigterm()
@@ -79,11 +79,37 @@ var _ = Describe("Supervising a worker", Label("unit"), func() {
 		Expect(ExitCode(run.ErrKilled)).NotTo(BeZero())
 	})
 
+	It("a third signal leaves behind a worker the kill did not end", func() {
+		worker := newFakeWorker()
+		worker.deaf = true
+		done := make(chan error, 1)
+		go func() { done <- supervise(context.Background(), worker, patient, patient, signals) }()
+
+		sigterm()
+		sigterm()
+		Consistently(done, 250*time.Millisecond).ShouldNot(Receive(), "it is still cleaning up")
+		sigterm()
+		Eventually(done, time.Minute).Should(Receive(MatchError(errUnclean)))
+		Expect(ExitCode(errUnclean)).NotTo(BeZero())
+	})
+
+	It("the clean-up window elapsing is the third signal", func() {
+		worker := newFakeWorker()
+		worker.deaf = true
+		done := make(chan error, 1)
+		go func() {
+			done <- supervise(context.Background(), worker, 100*time.Millisecond, 100*time.Millisecond, signals)
+		}()
+
+		sigterm()
+		Eventually(done, time.Minute).Should(Receive(MatchError(errUnclean)))
+	})
+
 	It("a cancelled context asks the worker to stop, so serve --work stops with the service", func() {
 		worker := newFakeWorker()
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
-		go func() { done <- supervise(ctx, worker, patient, signals) }()
+		go func() { done <- supervise(ctx, worker, patient, patient, signals) }()
 
 		Eventually(worker.running, time.Minute).Should(BeClosed())
 		cancel()
@@ -104,7 +130,7 @@ var _ = Describe("Supervising a worker", Label("unit"), func() {
 		cancel()
 		signals <- syscall.SIGTERM
 		done := make(chan error, 1)
-		go func() { done <- supervise(ctx, worker, patient, signals) }()
+		go func() { done <- supervise(ctx, worker, patient, patient, signals) }()
 
 		Eventually(worker.running, time.Minute).Should(BeClosed())
 		Eventually(worker.asked, time.Minute).Should(BeClosed())
@@ -163,7 +189,7 @@ model_credential_minted: 2026-09-01
 		Expect(opts.run.ttl).To(Equal(time.Hour))
 		Expect(opts.run.interval).To(Equal(10 * time.Minute))
 		Expect(opts.run.workflow).To(Equal("feature"))
-		Expect(opts.run.skiftSocket).To(Equal("/run/skift/other.sock"))
+		Expect(opts.run.skiftAt.socket).To(Equal("/run/skift/other.sock"))
 		// The environment mode is what a deployment sets and the one
 		// setting a unit must not forget; the file says it the way the
 		// deployment does.
@@ -296,6 +322,8 @@ type fakeWorker struct {
 	running chan struct{}
 	asked   chan struct{}
 	done    chan error
+	// deaf is a worker that does not end when it is killed.
+	deaf bool
 
 	mu     sync.Mutex
 	once   sync.Once
@@ -308,6 +336,9 @@ func newFakeWorker() *fakeWorker {
 
 func (w *fakeWorker) Run(ctx context.Context) error {
 	close(w.running)
+	if w.deaf {
+		return <-w.done
+	}
 	select {
 	case err := <-w.done:
 		return err

@@ -89,6 +89,14 @@ it — and stop. Do not try to unblock the run yourself.
 `parked` means the circuit breaker tripped: a step used its retries, or the
 mill refused to guess. `explain` carries `parked_reason`.
 
+A run that is still live although its node is done or dropped in skift is a
+different case: nothing will claim that node again. A worker's sweep ends such
+a run. A host that only ever uses `mill run` has no worker, so there a person
+runs `mill sweep`, which is CLI-only and not offered here. A run that outlives
+a sweep was written to within the last lease TTL, so sweep again later, or
+belongs to another account, or skift or its forge could not be asked about it,
+which the sweep's output says.
+
 ## Changing something
 
 - `cancel` asks the worker holding a run to stop the step it is on. The run is

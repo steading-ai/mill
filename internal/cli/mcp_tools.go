@@ -683,7 +683,7 @@ func (s *mcpServer) doctorOptions() doctorOptions {
 	config := deploymentConfig()
 	opts := doctorOptions{
 		socket:        s.opts.socket,
-		skiftSocket:   s.opts.skiftSocket,
+		skiftAt:       s.opts.skiftAt,
 		project:       s.opts.project,
 		sidecar:       envOr(sidecarEnv, "sidecar/dist/main.js"),
 		workspaceDir:  defaultWorkspaceDir(),

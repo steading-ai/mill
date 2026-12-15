@@ -183,7 +183,7 @@ func (r *Runner) stopped(ctx context.Context, s *state) error {
 	err := s.beat.err()
 	switch {
 	case errors.Is(err, errReclaimFailed):
-		if stopErr := r.reclaimFailedStep(context.WithoutCancel(ctx), s); stopErr != nil {
+		if stopErr := r.reclaimFailedStep(ctx, s); stopErr != nil {
 			r.options.Log.Warn("releasing the lease after a failed reclaim", "error", stopErr)
 		}
 		r.printf("reclaim failed for %s; releasing the run so another worker can claim it\n", s.node.GetReference())
@@ -192,9 +192,9 @@ func (r *Runner) stopped(ctx context.Context, s *state) error {
 		r.printf("fenced out of %s; abandoning the run locally\n", s.node.GetReference())
 		return ErrFenced
 	case errors.Is(err, errCancelled):
-		return r.cancelStep(context.WithoutCancel(ctx), s)
+		return r.cancelStep(ctx, s)
 	case errors.Is(err, errShutdown):
-		return r.shutdownStep(context.WithoutCancel(ctx), s)
+		return r.shutdownStep(ctx, s)
 	case err != nil:
 		return err
 	default:

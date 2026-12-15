@@ -266,7 +266,6 @@ var _ = Describe("Commit evidence", Label(testsupport.DBLabel), func() {
 		)
 
 		runner := f.runner(func(o *run.Options) {
-			o.TTL = 3 * interval
 			o.Interval = interval
 			o.Grace = 5 * time.Second
 		})

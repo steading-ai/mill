@@ -25,6 +25,9 @@ func (s *stubForge) OpenPR(context.Context, forge.OpenPRRequest) (forge.PullRequ
 func (s *stubForge) PR(context.Context, string) (forge.PullRequest, error) {
 	return forge.PullRequest{}, forge.ErrNoPullRequest
 }
+func (s *stubForge) PRByNumber(context.Context, int) (forge.PullRequest, error) {
+	return forge.PullRequest{}, nil
+}
 func (s *stubForge) Checks(context.Context, string) (forge.Status, error) { return forge.Success, nil }
 func (s *stubForge) DefaultHead(context.Context) (string, string, error)  { return "main", "", nil }
 func (s *stubForge) FailingChecks(context.Context, string) ([]forge.CheckResult, error) {
@@ -91,6 +94,27 @@ var _ = Describe("The forge registry", Label("unit"), func() {
 		Expect(unsupported.Kind).To(Equal(forge.KindGitHub))
 		Expect(unsupported.Project).To(Equal("elsewhere"))
 	})
+
+	DescribeTable("reads the number off a pull request's web URL",
+		func(raw string, expected int) {
+			Expect(forge.PRNumber(raw)).To(Equal(expected))
+		},
+		Entry("GitHub", "https://github.com/octo-org/thing/pull/7", 7),
+		Entry("GitLab", "https://gitlab.example.test/group/thing/-/merge_requests/8", 8),
+		Entry("GitLab, in nested groups", "https://gitlab.example.test/group/sub/deeper/thing/-/merge_requests/12", 12),
+	)
+
+	DescribeTable("refuses a URL that names no pull request",
+		func(raw string) {
+			_, err := forge.PRNumber(raw)
+			Expect(err).To(MatchError(ContainSubstring("is not a pull request URL")))
+		},
+		Entry("a repository", "https://github.com/octo-org/thing"),
+		Entry("an issue", "https://github.com/octo-org/thing/issues/7"),
+		Entry("a nested group ending in a number", "https://gitlab.example.test/group/sub/7"),
+		Entry("no number", "https://gitlab.example.test/group/thing/-/merge_requests/new"),
+		Entry("nothing", ""),
+	)
 
 	DescribeTable("reads a repository URL in either spelling git accepts",
 		func(raw string, expected forge.Repo) {

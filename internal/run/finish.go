@@ -132,6 +132,13 @@ func (r *Runner) finish(ctx context.Context, s *state, detail *millv1.InspectRes
 	}
 	requestID := keyed.GetRun().GetCompleteRequestId()
 
+	// From here the node may be done in skift, and a stop has nothing left to
+	// stop: one that cut these writes apart would leave the run `stopped`,
+	// which cannot become done.
+	s.completing = true
+	ctx, cancel := outliving(ctx)
+	defer cancel()
+
 	if err := s.skift.Complete(ctx, requestID, s.leaseID(), s.node.GetReference(), r.result(s, detail)); err != nil {
 		return err
 	}

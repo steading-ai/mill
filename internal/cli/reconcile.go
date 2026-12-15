@@ -36,7 +36,10 @@ func workerStartup(ctx context.Context, kind workspace.Kind, opts runOptions, pr
 		return nil, nil
 	}
 	config := machineConfig(opts, run.Repository{}, nil)
-	client := skift.Dial(opts.skiftSocket, project, skift.WithAgentRef(workerRef))
+	client, err := opts.skiftAt.dial(project, skift.WithAgentRef(workerRef))
+	if err != nil {
+		return nil, err
+	}
 	externals := []machine.External{sweep.Skift(client)}
 	if opts.sandbox.scratchNamespace != "" {
 		// The scratch namespace is on the project's own forge, which the

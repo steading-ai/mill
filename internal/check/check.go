@@ -38,6 +38,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"google.golang.org/protobuf/types/known/structpb"
 
@@ -51,6 +52,10 @@ import (
 // this has stopped being a diagnostic, and the mill holds both streams in
 // memory to put them in the ledger and in a prompt.
 const OutputLimit = 1 << 20
+
+// outputGrace is how long a killed command's output is still read for. What
+// the command itself wrote is already in the pipe.
+const outputGrace = 500 * time.Millisecond
 
 // Request is one check step to run.
 type Request struct {
@@ -126,7 +131,16 @@ func Run(ctx context.Context, execer workspace.Execer, request Request) (Result,
 	// exit is recorded as the budget's below. A workspace whose exec is
 	// stopped another way — the machine's, by its unit — is stopped that
 	// way too; the signal reaches whatever this side can still see.
-	stop := context.AfterFunc(ctx, func() { _ = process.Signal(syscall.SIGKILL) })
+	//
+	// A process that left the group outlives that with the command's output
+	// still open, and is not waited for.
+	stop := context.AfterFunc(ctx, func() {
+		_ = process.Signal(syscall.SIGKILL)
+		time.AfterFunc(outputGrace, func() {
+			_ = process.Stdout.Close()
+			_ = process.Stderr.Close()
+		})
+	})
 	defer stop()
 
 	// Both streams are drained concurrently: a command that fills the pipe

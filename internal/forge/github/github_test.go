@@ -247,6 +247,23 @@ var _ = Describe("The GitHub forge adapter", Label("unit"), func() {
 		It("is failed when a commit status is red, whatever the check runs say", func() {
 			Expect(check("check_runs_success.json", "status_failure.json")).To(Equal(forge.Failed))
 		})
+
+		// Green statuses say nothing about the check runs the token was
+		// refused: one of those may be red.
+		It("is an error naming the permission, never green, when the token cannot read check runs", func(ctx context.Context) {
+			api.on(http.MethodGet, repoAPI+"/commits/"+head+"/check-runs", http.StatusForbidden, "not_accessible.json")
+			api.on(http.MethodGet, repoAPI+"/commits/"+head+"/status", http.StatusOK, "status_empty.json")
+			api.on(http.MethodGet, repoAPI+"/commits/"+head+"/statuses", http.StatusOK, "statuses_empty.json")
+
+			status, err := client.Checks(ctx, head)
+			Expect(status).To(BeEmpty())
+			var lacking *github.PermissionError
+			Expect(errors.As(err, &lacking)).To(BeTrue(), "%v", err)
+			Expect(lacking.Permission.Name).To(Equal("Checks"))
+
+			_, err = client.FailingChecks(ctx, head)
+			Expect(errors.As(err, &lacking)).To(BeTrue(), "%v", err)
+		})
 	})
 
 	Describe("the failing checks on a commit, and their logs", func() {
@@ -446,6 +463,18 @@ var _ = Describe("The GitHub forge adapter", Label("unit"), func() {
 			Expect(err).NotTo(HaveOccurred())
 		})
 
+		It("reads one pull request by number, without asking about its branch", func(ctx context.Context) {
+			api.on(http.MethodGet, repoAPI, http.StatusOK, "repository.json")
+			api.on(http.MethodGet, repoAPI+"/pulls", http.StatusOK, "pulls_open.json")
+			api.on(http.MethodGet, repoAPI+"/pulls/7", http.StatusOK, "pull_merged.json")
+
+			pr, err := client.PRByNumber(ctx, 7)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(pr.Merged()).To(BeTrue())
+			Expect(pr.Branch).To(Equal(branch))
+			Expect(api.count(http.MethodGet, repoAPI+"/pulls")).To(Equal(1), "the one read, and no listing")
+		})
+
 		It("refuses to read a merge commit before the merge", func(ctx context.Context) {
 			api.on(http.MethodGet, repoAPI+"/pulls/7", http.StatusOK, "pull_opened.json")
 
@@ -461,7 +490,7 @@ var _ = Describe("The GitHub forge adapter", Label("unit"), func() {
 	})
 
 	Describe("closing a pull request the mill is abandoning", func() {
-		It("comments first, then closes, so the close is never unexplained", func(ctx context.Context) {
+		It("reads the state, then comments, then closes, so the close is never unexplained", func(ctx context.Context) {
 			api.on(http.MethodPost, repoAPI+"/issues/7/comments", http.StatusCreated, "comment_created.json")
 			api.on(http.MethodGet, repoAPI+"/pulls/7", http.StatusOK, "pull_opened.json")
 			api.on(http.MethodPatch, repoAPI+"/pulls/7", http.StatusOK, "pull_closed.json")
@@ -472,14 +501,15 @@ var _ = Describe("The GitHub forge adapter", Label("unit"), func() {
 			for _, seen := range api.calls() {
 				order = append(order, seen.Method+" "+strings.TrimPrefix(seen.Path, repoAPI))
 			}
-			Expect(order).To(Equal([]string{"POST /issues/7/comments", "GET /pulls/7", "PATCH /pulls/7"}))
+			Expect(order).To(Equal([]string{"GET /pulls/7", "POST /issues/7/comments", "PATCH /pulls/7"}))
 		})
 
-		It("leaves a pull request that is already merged alone", func(ctx context.Context) {
+		It("leaves a pull request that is already merged alone, with no comment", func(ctx context.Context) {
 			api.on(http.MethodPost, repoAPI+"/issues/7/comments", http.StatusCreated, "comment_created.json")
 			api.on(http.MethodGet, repoAPI+"/pulls/7", http.StatusOK, "pull_merged.json")
 
 			Expect(client.ClosePR(ctx, forge.PullRequest{Number: 7}, "late")).To(Succeed())
+			Expect(api.count(http.MethodPost, repoAPI+"/issues/7/comments")).To(BeZero())
 			Expect(api.count(http.MethodPatch, repoAPI+"/pulls/7")).To(BeZero())
 		})
 	})

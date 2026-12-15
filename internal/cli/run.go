@@ -65,6 +65,7 @@ const (
 // shell already set up for `skift` needs nothing more for `mill run`.
 const (
 	skiftSocketEnv  = "SKIFT_SOCKET"
+	skiftAddressEnv = "SKIFT_ADDRESS"
 	skiftProjectEnv = "SKIFT_PROJECT"
 )
 
@@ -221,7 +222,7 @@ const forgeUsage = "forge the project's repository is delivered through: github 
 
 type runOptions struct {
 	socket        string
-	skiftSocket   string
+	skiftAt       skiftTarget
 	project       string
 	workflow      string
 	tier          string
@@ -255,6 +256,7 @@ type runOptions struct {
 	retentionProjects map[string]string
 	ttl               time.Duration
 	interval          time.Duration
+	grace             time.Duration
 	dryRun            bool
 	noAsk             bool
 }
@@ -282,7 +284,18 @@ tier, and that assessment is the selection's evidence.
 --dry-run claims nothing and executes nothing. It prints the workflow that
 would be selected, its steps in order, and the evidence each one closes on —
 or, when the run would assess, the workflows the assessment could choose
-between.`,
+between.
+
+SIGTERM, SIGINT or SIGHUP asks the run to stop, as it asks "mill work": the
+step in flight finishes, the lease is released, and the command exits zero
+with the run resumable at its next step. Zero says the run stopped cleanly,
+not that the node is done. A gate's question is withdrawn and the gate left
+open. A second signal, or --grace elapsing, kills the step in flight,
+releases the lease, and exits non-zero; the step is run again on resume. A
+third signal exits without waiting for that release. After one that did not
+land, because skift was not answering or because of a third signal or a
+SIGKILL, the lease holds the node until its TTL; SIGKILL may also leave the
+step's processes running.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := checkSkillOverrides(opts.skillOverride); err != nil {
@@ -296,7 +309,7 @@ between.`,
 	}
 	f := cmd.Flags()
 	f.StringVar(&opts.socket, "socket", defaultSocketPath(), "path of the service's unix socket (default: $"+socketEnv+")")
-	f.StringVar(&opts.skiftSocket, "skift-socket", envOr(skiftSocketEnv, defaultSkiftSocket), "path of skift's unix socket (default: $"+skiftSocketEnv+")")
+	opts.skiftAt.bind(f)
 	f.StringVar(&opts.project, "project", os.Getenv(skiftProjectEnv), "skift project a bare #7 reference resolves in (default: $"+skiftProjectEnv+")")
 	f.StringVar(&opts.workflow, "workflow", "", "workflow to select when the run has none (default: assess the node and let the assessment name one)")
 	f.StringVar(&opts.tier, "tier", "", "tier that workflow stands for, which gate policies compare against (default: quick-fix, or the assessed tier)")
@@ -312,6 +325,7 @@ between.`,
 	f.StringVar(&opts.envMode, "env-mode", string(claude.DefaultEnvMode), envModeUsage)
 	f.DurationVar(&opts.ttl, "ttl", run.DefaultTTL, "lease TTL to ask skift for")
 	f.DurationVar(&opts.interval, "heartbeat", 0, "how often to renew the lease (default: a third of the TTL)")
+	f.DurationVar(&opts.grace, "grace", run.DefaultStopGrace, "how long a stopping run gives its step before killing it, as a second signal does")
 	f.BoolVar(&opts.dryRun, "dry-run", false, "print the workflow and its steps; claim nothing and execute nothing")
 	f.StringVar(&opts.identity, "identity", "", "address the mill commits under, and the principal of its allowed_signers line (default: mill@<host>)")
 	f.StringVar(&opts.name, "name", defaultForgeUser, "name on the mill's commits")
@@ -448,7 +462,9 @@ func execute(cmd *cobra.Command, opts runOptions, nodeRef string) error {
 	if err != nil {
 		return err
 	}
-	return runner.Execute(cmd.Context(), nodeRef)
+	signals, stop := stopSignals()
+	defer stop()
+	return supervise(cmd.Context(), run.NewSingle(runner, nodeRef), opts.grace, cleanupWindow, signals)
 }
 
 // newRunner assembles the run loop for one project. It is shared by `run`
@@ -483,10 +499,17 @@ func newRunner(cmd *cobra.Command, opts runOptions, project, sessionRef string, 
 	if err != nil {
 		return nil, err
 	}
-	client := skift.Dial(opts.skiftSocket, project,
+	client, err := opts.skiftAt.dial(project,
 		skift.WithAgentRef(worker),
 		skift.WithSessionRef(sessionRef),
 		skift.WithTTL(opts.ttl))
+	if err != nil {
+		return nil, err
+	}
+	log := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelInfo}))
+	// Before any claim: which backlog this is depends on settings from four
+	// places (sockets.go), one of them a variable skift's own CLI shares.
+	log.Info("claiming from skift", "skift", opts.skiftAt.String())
 
 	envMode, err := claude.ParseEnvMode(opts.envMode)
 	if err != nil {
@@ -543,7 +566,7 @@ func newRunner(cmd *cobra.Command, opts runOptions, project, sessionRef string, 
 		LogDir:            opts.logDir,
 		Redactor:          redactor,
 		SkillOverrides:    overrides,
-		Log:               slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelInfo})),
+		Log:               log,
 		OnActivity:        onActivity,
 		Twin:              twinFor(kind, opts),
 		McpServers:        hostMcpServers(opts.mcpServers),
@@ -896,6 +919,7 @@ func localWorkspaces(opts runOptions, redactor *redact.Redactor) run.Workspaces 
 			Name:          opts.name,
 			Identity:      opts.identity,
 			Redactor:      redactor,
+			Notices:       os.Stderr,
 			SkiftCheckout: opts.sandbox.skiftCheckout,
 		})
 		if _, err := ws.Attach(ctx, spec); err == nil {
@@ -1070,8 +1094,12 @@ func forgeProject(project *skiftv1.Project, configured string) (forge.Project, e
 // probeForge and signingContentReader both need, and what a worker-side
 // probe answered through internal/server's WorkerService resolves the same
 // way (workerForgeResolver in serve.go).
-func resolveForgeProject(ctx context.Context, skiftSocket, project, forgeName string) (forge.Forge, string, error) {
-	repo, err := skift.Dial(skiftSocket, project).GetProject(ctx)
+func resolveForgeProject(ctx context.Context, at skiftTarget, project, forgeName string) (forge.Forge, string, error) {
+	client, err := at.dial(project)
+	if err != nil {
+		return nil, "", fmt.Errorf("no repository to probe: %w", err)
+	}
+	repo, err := client.GetProject(ctx)
 	if err != nil {
 		return nil, "", fmt.Errorf("no repository to probe: %w", err)
 	}

@@ -39,7 +39,6 @@ var _ = Describe("An attempt a worker's stop aborted", Label(testsupport.DBLabel
 		const interval = time.Second
 		runner := f.runner(func(o *run.Options) {
 			o.Workflow = workflow
-			o.TTL = 3 * interval
 			o.Interval = interval
 			o.Grace = 5 * time.Second
 		})
@@ -100,7 +99,6 @@ var _ = Describe("A run taken over after a park gate was answered", Label(testsu
 		const interval = time.Second
 		runner := f.runner(func(o *run.Options) {
 			o.Workflow = workflow
-			o.TTL = 3 * interval
 			o.Interval = interval
 			o.Grace = 5 * time.Second
 		})

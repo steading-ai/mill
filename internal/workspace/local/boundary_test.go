@@ -220,6 +220,27 @@ while :; do sleep 0.1; done`},
 		}, time.Second, 20*time.Millisecond).Should(BeTrue(), "the backgrounded process outlived the step")
 	})
 
+	It("leaves $ in a scoped command to the command, with no warning from systemd, when this account has a systemd --user session", func(ctx context.Context) {
+		requireUserScope(ctx)
+
+		Expect(ws.BeginStep(ctx, 1)).To(Succeed())
+		process, err := ws.Exec(ctx, workspace.Command{
+			Path: "/bin/sh",
+			Args: []string{"-c", `for f in a b; do echo "${f}"; done; echo "$1"`, "sh", "$HOME"},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		_ = process.Stdin.Close()
+		out, err := io.ReadAll(process.Stdout)
+		Expect(err).NotTo(HaveOccurred())
+		errOut, err := io.ReadAll(process.Stderr)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(process.Wait().Status).To(BeZero(), "stderr: %s", errOut)
+
+		Expect(string(out)).To(Equal("a\nb\n$HOME\n"))
+		Expect(string(errOut)).NotTo(ContainSubstring("environment variable"))
+		Expect(ws.EndStep(ctx, 1, true)).To(Succeed())
+	})
+
 	It("reaches a grandchild that detached into a session of its own, when this account has a systemd --user session", func(ctx context.Context) {
 		requireUserScope(ctx)
 

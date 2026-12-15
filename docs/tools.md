@@ -19,7 +19,8 @@ to the mill's host and account. If the socket it dials belongs to a worker
 running on a different host, it refuses rather than execute there under this
 host's files and login, and names the worker's host instead. A session
 elsewhere that wants work done files a skift node ([prd.md](prd.md) R-55),
-or drives that worker's own `mill run` through `mill work` on its host.
+or drives that worker's own `mill run` through `mill work` on its host. What
+it does when it stops, and what its exit status means, is §run.
 
 Every tool takes `--socket`; the readers take `--view`; the two `workspace`
 subcommands take `--workspace-dir`, since the files they answer about are on
@@ -76,10 +77,12 @@ has cost, and the gate a waiting one is blocked on. With no `--status`
 filter this is every run that has not ended.
 
 A run listed here whose node skift has since closed — dropped, or completed
-by a person — does not stay: the worker's sweep fails it within a sweep
-interval (`--sweep-interval`, fifteen minutes by default) of noticing, and
-`history` then shows the `failed` event with the reason
-(`docs/ledger.md` §Sweep).
+by a person — does not stay: the worker's sweep ends it within a sweep
+interval (`--sweep-interval`, fifteen minutes by default) of noticing. It is
+`done` when the run's own pull request merged, and otherwise `failed`, with
+the reason on the event `history` shows. It does stay while the forge cannot
+say which (`docs/ledger.md` §Sweep), and on a host with no worker it stays
+until someone runs `mill sweep` (§sweep).
 
 The header line names what the worker claims from: if a worker shares this
 process (`serve --work`), its own `--project` and `--label` filters; otherwise
@@ -267,9 +270,12 @@ millcli#1 run 01M20W6CBS8NX5QRG9XPYTD21P is waiting
   waiting   a human to answer gate millcli#2
 ```
 
-Resolving the gate's reference and title needs skift: `--skift-socket` and
-`--project`, or `$SKIFT_SOCKET` and `$SKIFT_PROJECT`. Without them the gate's id is
-printed and nothing else is lost.
+Resolving the gate's reference and title needs skift: `--skift-socket` (or
+`--skift-address`) and `--project`, or `$SKIFT_SOCKET` (or `$SKIFT_ADDRESS`) and
+`$SKIFT_PROJECT`. Without them, or when skift does not answer within five
+seconds, the gate's id is printed and nothing else is lost. Settings that name
+two skifts are different: `explain` refuses to run until one is dropped
+(§Configuration).
 
 ## logs
 
@@ -355,7 +361,8 @@ worker. The record of a run that has already ended, when `inspect` has been
 superseded by later attempts. A run the sweep ended carries a `failed`
 event whose `reason` says why — `node dropped underneath the run`, or
 `node completed outside the run` — or a `done` one when the node's
-completion was the run's own and the store had missed it.
+completion was the run's own and the store had missed it, or when the run's
+pull request was merged by hand.
 
 ```
 $ mill history millcli#1
@@ -590,13 +597,13 @@ pass  workflows  feature: store matches disk at 6415ee6fe810
 |---|---|
 | `socket` | `mill serve` answers on its unix socket, and which version |
 | `schema` | The database is migrated to the schema this binary carries |
-| `skift` | Skift answers, and this account resolves to a principal that may read the project |
+| `skift` | Skift answers, and this account resolves to a principal that may read the project. The line names what was dialled, the socket or the address. A skift that does not answer fails with the cause and what to do: over a socket, check that skift runs and that the path is right; over an address, check the address, that `tailscale status` shows the host and that the tailnet's access rules let this machine through. One that answers with an error gets no connection advice: `unauthenticated` says to have this account, or over an address this machine's tailnet node, bound to a principal; `not_found` and `permission_denied` say to check `--project`; anything else points at skift's log |
 | `sidecar` | The harness sidecar starts, parses one frame, and answers |
 | `signing` | The commit signing key exists and some project's `allowed_signers` names it — a checkout's, or the project's repository directly when no checkout exists yet |
 | `forge` | The forge accepts the credential the mill holds — the credential store's `forge-token`, else `$MILL_FORGE_TOKEN` (§Forges) — through the adapter a run would deliver with. The line names where the credential came from. On GitHub it names the account the token authenticates as, and a token that has expired, or lacks one of the permissions §Forges lists, fails naming the credential and what it lacks. A `forge` setting that names no adapter fails here too |
 | `notify` | The configured notify command runs and accepts a probe notice |
 | `workspace` | Which workspace backend a run works in, and for `machine` whether the sandbox root is btrfs |
-| `isolation` | A session's own tools never see the production skift or mill socket: a throwaway workspace is attached and its environment checked for `SKIFT_SOCKET`/`MILL_SOCKET` naming a dead path, not the socket this host actually serves (docs/sandbox.md §Credentials) |
+| `isolation` | A session's own tools never see the production skift or mill socket: a throwaway workspace is attached and its environment checked for `SKIFT_SOCKET`/`MILL_SOCKET` naming a dead path, not the socket this host actually serves (docs/sandbox.md §Credentials). When skift is reached by address the probe still checks those two paths, and is marked `warn`: it does not check whether a session can reach the address |
 | `space` | For `machine`, free space on the sandbox volume against the eviction watermarks (`cache-high-watermark`, `cache-low-watermark`): pass above the low one, warn between, fail below the high one — eviction runs at every promotion and the host is short of space |
 | `activity` | The frames and twins held under `--log-dir`: the count of each, their bytes, the oldest one's age, and the retention policy in force for `--project` (`retention`, `retention-projects`; docs/activity.md §Lifecycle "Retention"). A host with no `--log-dir` configured reports one line saying so |
 | `gateway` | The credential gateway's upstream answers one token count through it with the configured credential, and the credential's age against `model_credential_minted` |
@@ -620,7 +627,7 @@ Either way the reported line does not say which path answered it: the two
 are meant to agree, since the RPC runs the same checks below in the worker's
 own process.
 
-The probes take the worker's own flags for what they check — `--skift-socket`
+The probes take the worker's own flags for what they check — `--skift-socket` or `--skift-address`
 and `--project` for skift, `--sidecar` and `--env-mode` for the sidecar,
 `--workspace-dir`, `--identity` and `--name` for the signing key, `--project`
 and `--forge` for the forge — the repository is the skift project's
@@ -632,8 +639,9 @@ there and nowhere else: `sidecar`, `env_mode` and `workspace-dir`, so a
 packaged host's installed sidecar and state directory are what is probed;
 `workspace` and `sandbox-root`; `notify_command`; and the gateway's. The
 sockets resolve as they do for every face — `--socket` and
-`--skift-socket`, then `$MILL_SOCKET` and `$SKIFT_SOCKET`, then the file's
-`socket` and `skift-socket`, then the default — so a host whose file names
+`--skift-socket` (or `--skift-address`), then `$MILL_SOCKET` and `$SKIFT_SOCKET`
+(or `$SKIFT_ADDRESS`), then the file's `socket` and `skift-socket` (or
+`skift-address`), then the default — so a host whose file names
 the paths is probed with no flag and no variable. `--project` resolves the
 same way — the flag, then `$SKIFT_PROJECT`, then the file's `project` (its
 first entry, when the file names more than one) — so a host whose file
@@ -731,6 +739,50 @@ principals carry no name ([skift's domain model](https://github.com/steading-ai/
 proves the socket is there and that this account resolves to a principal that
 may read the project; that the principal is the one called `mill` is not a
 question skift will answer today. Closing that gap is skift's to do.
+
+## run
+
+Drive one ready node in the calling process, on the code path a worker uses.
+`mill run --help` has the flags. What a script or a timer needs is what it
+means when the command ends.
+
+| Exit | Meaning |
+|---|---|
+| 0 | The run needs nothing more from this process. That is not the same as finished: see below |
+| 1 | It could not go on: a step or a service failed, the node was not ready, or a stop had to kill the step |
+| 75 | This process lost the run's lease and could not take it back, usually because another worker has it. It wrote nothing more |
+
+**Zero covers several endings.** The node is done; a gate is filed and waits
+for a person; a step used its retries and the run is parked on a gate; a
+person denied a gate; `mill cancel` stopped the step; a signal stopped the run
+at a step boundary; or the node was already closed in skift, and all that was
+left was to end its run `done` or `failed` to match. The node alone
+does not tell them apart, since waiting and parked both leave it blocked. Ask
+the ledger:
+
+```
+$ mill logs mill#18 --follow --tail 1
+```
+
+It exits 0 for `done`, 1 for `failed` or `abandoned`, 3 for `waiting` and 4
+for `parked` (§logs). A run that was stopped has not ended, so a follow of it
+keeps waiting; give it a timeout, or read `mill status`.
+
+**A stop takes up to three signals.** SIGTERM, SIGINT and SIGHUP all
+count, except a SIGHUP that `nohup` has the process ignore.
+
+1. The first lets the step in flight finish, gives the lease back and exits 0.
+   A question at a gate is withdrawn and the gate stays open.
+2. The second, or `--grace` running out (30s by default), kills the step, gives
+   the lease back and exits 1. A kill that lands after the node was completed
+   changes nothing, and exits 0.
+3. The third exits at once. So does a minute of clean-up.
+
+The next claim resumes the run at the step it stopped on. When the lease could
+not be given back, because of a third signal, a SIGKILL, or a skift that was
+not answering, the node cannot be claimed until the lease's TTL runs out.
+SIGKILL can also leave the step's processes running. Under systemd, allow
+`--grace` plus that minute in `TimeoutStopSec`.
 
 ## cancel
 
@@ -842,6 +894,50 @@ implement, commit, clean-tree
 ```
 
 Needs the `operator` role.
+
+## sweep
+
+One pass of the worker's sweep, for a host that only runs `mill run`. It asks
+skift about the node of every live run this account left on this host and
+ends each run whose node was dropped or completed underneath it, the way a
+worker does at start and every `--sweep-interval` ([ledger.md](ledger.md)
+§Sweep). The workspace is destroyed, and a failed run's branch and pull
+request are closed with the forge credential this shell holds (§Forges).
+
+It does one thing to an open node's run as well: a run left `running` or
+`selecting` on a node nobody holds is moved to `stopped`, with a `stopped`
+finding, and the next claim resumes it.
+
+```
+$ mill sweep
+mill#18: run 01M23T3ZQA2ZE8MD2V9ZAEKPZA failed: node dropped underneath the run
+sweep: stranded 01M23T3ZQA2ZE8MD2V9ZAEKPZA: failed (mill#18 is dropped; the ledger's step was implement)
+sweep: 1 findings recorded
+```
+
+A run written to within the last lease TTL, fifteen minutes, is left for the
+process that may be driving it. A run whose node could not be read, or whose
+branch the forge could not be asked about, is a `failure` line and a non-zero
+exit. It is left as it was for the next sweep, and the rest are still swept:
+with no forge credential in this shell, a run that chose a workflow is not
+ended. A project with no `vcs_url` has no forge to ask, so its runs are ended
+and nothing is closed, except a run that had opened a pull request, which
+stays (`docs/ledger.md` §Sweep). Nothing schedules this: put it in a timer or a
+cron entry on a host that has no worker.
+
+It refuses while a worker on this host answers `--socket`, because two sweeps
+of the same runs would race. The worker says which host it is on and not which
+account, and it sweeps only its own account's runs. One running as another
+user therefore blocks this without sweeping for you; stop it first. Only a
+worker inside `mill serve --work` answers there; a separate `mill work`
+process is not seen, so stop that one before sweeping by hand.
+
+It prints the skift it asks on stderr first, the one `--skift-socket` or
+`--skift-address` names (§Configuration), since a node read from the wrong
+skift would decide the wrong run. `--workspace`, `--workspace-dir`,
+`--sandbox-root`, `--forge` and `--config` find what the runs left, as they do
+for a worker. Needs the service's own
+role, as `mill run` does.
 
 ## workspace show
 
@@ -1084,7 +1180,7 @@ purpose: a deployment that sets `MILL_SOCKET` on a unit or a plugin
 registration keeps reaching the service it named whatever a file on the host
 says, while a host whose file names the paths — a Mac reaching a daemon
 through forwarded sockets — needs no variable at all. The table below shows
-the two keys under `run` for that reason; the commands it does not have a
+the keys under `run` for that reason; the commands it does not have a
 column for honour them the same way.
 
 The table is hand-kept, and a spec in `internal/cli` renders the same table
@@ -1095,6 +1191,7 @@ flag added or removed without this table changing is a failing spec.
 |---|---|---|---|
 | `socket` | yes | yes | yes |
 | `skift-socket` | yes | yes | yes |
+| `skift-address` | yes | yes | yes |
 | `project` | | yes | yes |
 | `label` | | yes | yes |
 | `concurrency` | | yes | yes |
@@ -1155,6 +1252,58 @@ turned on by `--work` and only by it. `model_credential_minted` is read by
 read the file for their own keys — `doctor`, `cache` and `image` for the
 sandbox and cache settings, `mcp` for the credential's age — and are outside
 this table.
+
+**skift is reached by a socket or by an address.** A skift on another host,
+over a tailnet, is reached at an `http` or `https` URL, set with
+`--skift-address`, `$SKIFT_ADDRESS` or the file's `skift-address`. The
+variable is the one skift's own CLI reads; its flag is `--address` and its
+file's key `address`. Mill sends no credential over it: skift identifies a
+remote caller by its tailnet node, so that node must be bound to a principal
+on the skift it reaches. Mill prints the address it uses, so one carrying a
+username, a password, a path, a query or a fragment is refused, and the
+refusal does not repeat it. The socket and the address are one setting spelled
+two ways, so the same four rungs settle them: whichever is set at the higher
+rung wins and the other is ignored.
+
+Two pairs are refused instead, with an error that names both, because
+guessing wrong would claim from another backlog:
+
+- **Both at the same rung.**
+- **`$SKIFT_ADDRESS` over the file's `skift-socket`.** skift's own CLI reads
+  that variable, so a shell may export it for `skift` on a host whose file
+  pins mill to a socket. Versions of mill before `skift-address` ignored it.
+
+A flag settles either one. An empty flag unsets its setting, the variable and
+the file's key included: `--skift-address=` ignores `$SKIFT_ADDRESS`, and
+`--skift-socket=` leaves the address, or the default socket when there is none.
+
+Every command that dials skift refuses: `run`, `work`, `serve --work`,
+`restart`, `sweep`, `explain`, `doctor` and `mcp`, which exits before it serves a tool.
+
+skift's own CLI settles them differently: there an address from any source
+beats a socket from any other, an explicit `--socket` included
+([steading-ai/skift#199](https://github.com/steading-ai/skift/issues/199)).
+The same environment can therefore take `skift` to the address and leave mill
+refusing.
+
+| Socket set at | Address set at | Dials |
+|---|---|---|
+| the default | nowhere | the default socket |
+| flag, variable or file | nowhere | the socket |
+| the default | flag, variable or file | the address |
+| flag | variable or file | the socket |
+| variable | file | the socket |
+| file | flag | the address |
+| file | variable | refused, naming both |
+| variable | flag | the address |
+| flag, variable or file | the same rung | refused, naming both |
+
+`run`, `work` and `serve --work` log the skift they resolved before they claim
+anything (`claiming from skift`), and `restart` names it too. A bare `serve`
+and `mcp --describe` never dial skift, so they neither resolve nor refuse these
+settings.
+
+`internal/cli/sockets_internal_test.go` holds this table as specs.
 
 `workflows-root` is a directory of workflow subdirectories — each a
 `workflow.yaml` beside a `skills/` directory, the same shape `mill workflow
@@ -1227,23 +1376,41 @@ GitHub is one host, so nothing about it is configured but the token. The
 mill delivers as the person: a GitHub App needs an organisation
 administrator to install it, and the people this serves are engineers who
 are not administrators of the organisations they work in. The token is
-either of:
+one of:
 
 - **The OAuth token the `gh` CLI holds.** `gh auth token` prints it after
   `gh auth login`, and it is sufficient: its `repo` scope covers every
   permission below. `MILL_FORGE_TOKEN="$(gh auth token)" mill doctor` is
   the whole of the setup on a laptop.
-- **A fine-grained personal access token**, made at
-  https://github.com/settings/personal-access-tokens for the repositories
-  the mill delivers to, with exactly these permissions:
+- **A fine-grained personal access token**, for a public repository only,
+  made at https://github.com/settings/personal-access-tokens for the
+  repositories the mill delivers to, with exactly these permissions:
 
 | Permission | Access | Used for |
 |---|---|---|
 | Contents | read and write | clone the repository, push the run's branch, delete it after the merge |
 | Pull requests | read and write | open the pull request, comment on it, merge it or close it |
-| Checks | read | read the check runs on the run's head |
 | Commit statuses | read | read the commit statuses on the run's head |
 | Metadata | read | read the repository's default branch and merge settings; GitHub grants it with any other |
+
+A fine-grained token does not serve a private repository. A delivery reads
+the check runs on the run's head, and GitHub
+[does not let a fine-grained token call the Checks API](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#fine-grained-personal-access-tokens-limitations):
+the token page has no such permission to grant. On a public repository
+check runs need no permission. Where they cannot be read, the probe fails
+and so does `status` evidence, even when every commit status is green,
+because a check run the token cannot see may be red. Use the `gh` token
+there, a classic personal access token with the `repo` scope, or a GitHub
+App's installation token.
+
+An installation token needs the permissions in the table and **Checks:
+read**, which an App can be granted. GitHub expires it an hour after it is
+made and the mill does not mint another. The mill reads
+`$CREDENTIALS_DIRECTORY/forge-token` again for every call, so whatever minted
+the token can replace that file before the hour is up; otherwise GitHub
+refuses every call a run makes after it. GitHub does not tell the token which
+App it belongs to, so the probe reports it as a GitHub App installation
+without naming it.
 
 The table is the list `internal/forge/github` probes against, and a spec
 holds the two to the same words. A run that changes a file under
@@ -1255,10 +1422,9 @@ reads — the account, the repository, its default branch, the checks and
 statuses on that branch's head, its pull requests — and reports the account
 it authenticated as and where the token came from. A token GitHub no longer
 honours fails the probe naming the token's source and the remedy; a token
-that lacks one of the reads fails naming the permission as the token page
-spells it. A write is proven
-only by writing, and the push is the first write a run makes, before any
-session is spent.
+that lacks one of the reads fails naming the permission, and where to grant
+it or which token to use instead. A write is proven only by writing, and the
+push is the first write a run makes, before any session is spent.
 
 A pull request merges by the method the repository allows, in the order
 GitHub's own button offers them — a merge commit, else a squash, else a

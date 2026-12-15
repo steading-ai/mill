@@ -62,6 +62,8 @@ func (r *Runner) runGate(ctx context.Context, s *state, step *millv1.Step, sr *m
 		if errors.As(err, &mf) {
 			out.judgment = true
 			out.feedback = mf.finding()
+		} else if evidence.ChecksUnread(err) {
+			out.feedback = err.Error()
 		}
 		return out, err
 	}
@@ -231,11 +233,12 @@ func (r *Runner) mergeRetrying(ctx context.Context, s *state, f forge.Forge, pr 
 // long a pending one waits (evidence.Step.statusPolicy), rather than a
 // second one grown here. A pass is returned for the caller to close the step
 // on directly; a pending read propagates unchanged, for the run loop's own
-// bounded wait; anything else becomes a [mergeFinding], so nothing is merged
-// (mill#62).
+// bounded wait, and so does a read the forge refused, which names nothing in
+// the tree to fix (mill#97); anything else becomes a [mergeFinding], so
+// nothing is merged (mill#62).
 func (r *Runner) checkBeforeMerge(ctx context.Context, s *state, step *millv1.Step, sr *millv1.StepRun, detail *millv1.InspectResponse, sha string) (evidence.Evidence, error) {
 	verified, err := r.verify(ctx, s, step, sr, detail, result{claim: sha})
-	if err != nil && !evidence.Pending(err) {
+	if err != nil && !evidence.Pending(err) && !evidence.ChecksUnread(err) {
 		return evidence.Evidence{}, &checksFailedError{err: err}
 	}
 	return verified, err
@@ -465,8 +468,17 @@ func (r *Runner) file(ctx context.Context, s *state, step *millv1.Step, sr *mill
 	// rather than to nobody. The lease is not released and this attempt is
 	// not closed; the next pass of the loop is the ordinary resume through
 	// a gate, reading the answer they just wrote.
+	//
+	// A question withdrawn by a stop is answered by nobody here, so the run
+	// is left as a worker leaves it, and the release has to land even when
+	// the stop was a kill.
 	if r.options.Answers != nil {
-		return r.askNow(ctx, s, gate)
+		if err := r.askNow(ctx, s, gate); !errors.Is(err, errWithdrawn) {
+			return err
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = stopping(ctx)
+		defer cancel()
 	}
 	if err := r.options.Skift.Release(ctx, s.leaseID(), skiftv1.ReleaseReason_RELEASE_REASON_GATE, "gate "+gate.GetReference()); err != nil {
 		return err
@@ -488,14 +500,30 @@ func (r *Runner) file(ctx context.Context, s *state, step *millv1.Step, sr *mill
 // never satisfies the edge out of it, so a node whose gate was denied is
 // never ready again — a run that had released its lease could not be claimed
 // back to record the denial (skift's docs/domain-model.md §Gates).
+//
+// A process asked to stop withdraws the question and returns
+// [errWithdrawn]: no work is in flight to finish, only a person thinking,
+// and whoever interrupted the question did not answer it.
 func (r *Runner) askNow(ctx context.Context, s *state, gate *skiftv1.Node) error {
-	approved, err := r.options.Answers.Answer(ctx, Ask{
+	asking, withdraw := context.WithCancel(s.processContext())
+	defer withdraw()
+	go func() {
+		select {
+		case <-s.draining:
+			withdraw()
+		case <-asking.Done():
+		}
+	}()
+	approved, err := r.options.Answers.Answer(asking, Ask{
 		NodeRef: s.node.GetReference(),
 		GateRef: gate.GetReference(),
 		Title:   gate.GetTitle(),
 		Body:    gate.GetBody(),
 	})
 	if err != nil {
+		if asking.Err() != nil {
+			return errWithdrawn
+		}
 		return err
 	}
 	answer := "Denied at the terminal, under `mill run`, by the person the gate was put to."
@@ -530,6 +558,10 @@ func (r *Runner) askNow(ctx context.Context, s *state, gate *skiftv1.Node) error
 // gate has an answer, and the loop's next pass reads it on the same branch a
 // worker takes when it is claimed again.
 var errAnswered = errors.New("run: the gate was answered")
+
+// errWithdrawn is a question the process stopped asking before anybody
+// answered it. The gate stays open in skift.
+var errWithdrawn = errors.New("run: the gate's question was withdrawn")
 
 // findFiledGate is the answer to the one window the write order cannot
 // close. `ApplyPatch` comes before the store's record of the gate id, so a

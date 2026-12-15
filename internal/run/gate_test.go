@@ -2,6 +2,7 @@ package run_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -519,6 +520,25 @@ var _ = Describe("Gates", Label(testsupport.DBLabel), func() {
 			Expect(revised).To(ContainSubstring("the forge reports the checks on"))
 			Expect(revised).To(ContainSubstring("as failed"))
 			Expect(revised).To(ContainSubstring("Nothing was merged"))
+		})
+
+		// mill#97: nothing was reported red, so there is nothing in the tree
+		// for an implementer to fix. The human the park asks is told why.
+		It("parks with the reason, and revises nothing, when the checks cannot be read", func() {
+			f.forge.checksErr = errors.New("github: the token lacks Checks: read on octo-org/thing")
+
+			Expect(f.runner().Execute(ctx, f.nodeRef)).To(Succeed())
+
+			Expect(f.forge.mergeCalls()).To(Equal(0))
+			detail := f.inspect(ctx)
+			Expect(stepRuns(detail, "implement")).To(HaveLen(1), "no session was sent to fix the token")
+			merges := stepRuns(detail, "merge")
+			Expect(merges).To(HaveLen(2), "the step's own retry")
+			Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_PARKED))
+			Expect(f.theGate(ctx).GetBody()).To(And(
+				ContainSubstring("the token lacks Checks: read on octo-org/thing"),
+				Not(ContainSubstring("no commit was recorded")),
+			))
 		})
 
 		// A red merge gate's revise carries the failing check's own log,

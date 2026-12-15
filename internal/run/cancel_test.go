@@ -45,7 +45,6 @@ var _ = Describe("Cancelling a run", Label(testsupport.DBLabel), func() {
 		f.script(fake.Script{Hold: true, Cancelled: fake.Terminal("stopped", nil, nil)})
 
 		runner := f.runner(func(o *run.Options) {
-			o.TTL = 3 * interval
 			o.Interval = interval
 			o.Grace = grace
 		})
@@ -88,7 +87,6 @@ var _ = Describe("Cancelling a run", Label(testsupport.DBLabel), func() {
 
 		blocking := &blockingUsage{StoreServiceClient: f.store, started: make(chan struct{}), answer: answer}
 		runner := f.runner(func(o *run.Options) {
-			o.TTL = 3 * interval
 			o.Interval = interval
 			o.Grace = grace
 			o.Store = blocking
@@ -139,7 +137,6 @@ var _ = Describe("Cancelling a run", Label(testsupport.DBLabel), func() {
 
 		blocking := &blockingUsage{StoreServiceClient: f.store, started: make(chan struct{})}
 		runner := f.runner(func(o *run.Options) {
-			o.TTL = 3 * interval
 			o.Interval = interval
 			o.Grace = grace
 			o.Store = blocking
@@ -175,7 +172,6 @@ var _ = Describe("Cancelling a run", Label(testsupport.DBLabel), func() {
 		f.script(fake.Script{Hold: true, Cancelled: fake.Terminal("stopped", nil, nil)})
 
 		runner := f.runner(func(o *run.Options) {
-			o.TTL = 3 * interval
 			o.Interval = interval
 			o.Grace = grace
 		})
@@ -199,7 +195,6 @@ var _ = Describe("Cancelling a run", Label(testsupport.DBLabel), func() {
 		f.script(fake.Script{Hold: true, Cancelled: fake.Terminal("stopped", nil, nil)})
 
 		runner := f.runner(func(o *run.Options) {
-			o.TTL = 3 * interval
 			o.Interval = interval
 			o.Grace = grace
 		})
@@ -254,7 +249,6 @@ var _ = Describe("Cancelling a run", Label(testsupport.DBLabel), func() {
 		runner := f.runner(func(o *run.Options) {
 			o.Workflow = "feature"
 			o.WorkflowDir = mustAbs(featureDir)
-			o.TTL = 3 * interval
 			o.Interval = interval
 			o.Grace = grace
 		})

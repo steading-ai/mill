@@ -33,11 +33,15 @@ const configEnv = "MILL_CONFIG"
 // exception, `env_mode`, which is spelled the way the deployment that sets
 // it spells it.
 type Config struct {
-	Socket      string   `yaml:"socket"`
-	SkiftSocket string   `yaml:"skift-socket"`
-	Projects    []string `yaml:"project"`
-	Labels      []string `yaml:"label"`
-	Concurrency int      `yaml:"concurrency"`
+	Socket      string `yaml:"socket"`
+	SkiftSocket string `yaml:"skift-socket"`
+	// SkiftAddress is the http(s) address of a skift on another host, the
+	// way skift's own `address` key is. It and skift-socket are two ways to
+	// say one thing, and the higher source of the two wins (sockets.go).
+	SkiftAddress string   `yaml:"skift-address"`
+	Projects     []string `yaml:"project"`
+	Labels       []string `yaml:"label"`
+	Concurrency  int      `yaml:"concurrency"`
 	// TTL and Heartbeat are durations as `time.ParseDuration` reads them.
 	// A host that sleeps — a laptop with its lid closed — freezes the
 	// worker past its lease, and every run it held is fenced on wake, so a
@@ -360,6 +364,7 @@ type configKey struct {
 var configKeys = []configKey{
 	{"socket", "socket"},
 	{"skift-socket", "skift-socket"},
+	{"skift-address", "skift-address"},
 	{"project", "project"},
 	{"label", "label"},
 	{"concurrency", "concurrency"},
@@ -437,6 +442,9 @@ func honoursKey(cmd *cobra.Command, key configKey) bool {
 
 // isSocketKey reports whether key is one the socket resolver reads.
 func isSocketKey(key string) bool {
+	if key == skiftAddressFlag {
+		return true
+	}
 	for _, socket := range socketKeys {
 		if socket.flag == key {
 			return true

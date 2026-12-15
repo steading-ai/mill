@@ -23,7 +23,6 @@ import (
 	"github.com/steading-ai/mill/internal/harness/claude"
 	"github.com/steading-ai/mill/internal/notify"
 	"github.com/steading-ai/mill/internal/run"
-	"github.com/steading-ai/mill/internal/skift"
 	"github.com/steading-ai/mill/internal/workflow"
 	"github.com/steading-ai/mill/internal/workspace"
 	"github.com/steading-ai/mill/internal/workspace/machine"
@@ -57,7 +56,8 @@ type probe struct {
 	// Reason is the one line a human reads: what answered, or what did not.
 	Reason string `json:"reason"`
 	// Warning is what a passing probe still wants looked at: the gateway's
-	// credential nearing its year. It never fails the command.
+	// credential nearing its year, or a skift address isolation cannot vouch
+	// for. It never fails the command.
 	Warning string `json:"warning,omitempty"`
 }
 
@@ -72,7 +72,7 @@ func fail(name, format string, args ...any) probe {
 
 type doctorOptions struct {
 	socket        string
-	skiftSocket   string
+	skiftAt       skiftTarget
 	project       string
 	sidecar       string
 	envMode       string
@@ -153,7 +153,7 @@ failed; a warning does not fail it.`,
 	}
 	f := cmd.Flags()
 	f.StringVar(&opts.socket, "socket", defaultSocketPath(), "path of the service's unix socket (default: $"+socketEnv+")")
-	f.StringVar(&opts.skiftSocket, "skift-socket", envOr(skiftSocketEnv, defaultSkiftSocket), "path of skift's unix socket (default: $"+skiftSocketEnv+")")
+	opts.skiftAt.bind(f)
 	f.StringVar(&opts.project, "project", os.Getenv(skiftProjectEnv), "skift project to probe readiness in (default: $"+skiftProjectEnv+")")
 	f.StringVar(&opts.sidecar, "sidecar", envOr(sidecarEnv, claude.DefaultEntrypoint), "path of the harness sidecar's entrypoint (default: $"+sidecarEnv+")")
 	f.StringVar(&opts.envMode, "env-mode", string(claude.DefaultEnvMode), envModeUsage)
@@ -507,12 +507,20 @@ func probeSkift(ctx context.Context, opts doctorOptions) probe {
 	}
 	ctx, cancel := context.WithTimeout(ctx, doctor.ProbeTimeout)
 	defer cancel()
-	nodes, err := skift.Dial(opts.skiftSocket, opts.project).Ready(ctx, []string{opts.project}, skiftv1.AssigneeKind_ASSIGNEE_KIND_AGENT)
+	client, err := opts.skiftAt.dial(opts.project)
 	if err != nil {
-		return fail("skift", "%s did not answer as this account: %v", opts.skiftSocket, err)
+		return fail("skift", "%v", err)
+	}
+	nodes, err := client.Ready(ctx, []string{opts.project}, skiftv1.AssigneeKind_ASSIGNEE_KIND_AGENT)
+	if err != nil {
+		what := "did not answer as this account"
+		if connect.IsWireError(err) {
+			what = "answered with an error"
+		}
+		return fail("skift", "%s %s: %v; %s", opts.skiftAt, what, err, opts.skiftAt.fix(err))
 	}
 	return pass("skift", "%s answers; this account is a principal on %s, %d node(s) ready for an agent",
-		opts.skiftSocket, opts.project, len(nodes))
+		opts.skiftAt, opts.project, len(nodes))
 }
 
 // probeSidecar starts the harness sidecar and asks it for a no-op — the
@@ -556,7 +564,7 @@ func signingContentReader(ctx context.Context, opts doctorOptions) forge.Content
 	if opts.project == "" {
 		return nil
 	}
-	f, _, err := resolveForgeProject(ctx, opts.skiftSocket, opts.project, opts.forge)
+	f, _, err := resolveForgeProject(ctx, opts.skiftAt, opts.project, opts.forge)
 	if err != nil {
 		return nil
 	}
@@ -594,7 +602,7 @@ func probeForge(ctx context.Context, opts doctorOptions, worker *millv1.ProbeRes
 	}
 	ctx, cancel := context.WithTimeout(ctx, doctor.ProbeTimeout)
 	defer cancel()
-	f, repositoryURL, err := resolveForgeProject(ctx, opts.skiftSocket, opts.project, opts.forge)
+	f, repositoryURL, err := resolveForgeProject(ctx, opts.skiftAt, opts.project, opts.forge)
 	if err != nil {
 		return fail("forge", "%v", err)
 	}
@@ -685,8 +693,13 @@ func probeWorkspace(ctx context.Context, opts doctorOptions, host driver.Driver)
 func probeIsolation(ctx context.Context, opts doctorOptions) probe {
 	ctx, cancel := context.WithTimeout(ctx, doctor.ProbeTimeout)
 	defer cancel()
-	result := doctor.SessionSockets(ctx, opts.workspaceDir, opts.socket, opts.skiftSocket)
-	return probe{Name: "isolation", OK: result.OK, Reason: result.Reason}
+	result := doctor.SessionSockets(ctx, opts.workspaceDir, opts.socket, opts.skiftAt.socket)
+	found := probe{Name: "isolation", OK: result.OK, Reason: result.Reason}
+	if opts.skiftAt.address != "" {
+		found.Warning = "skift is reached by address, and whether a session can reach it was not checked: " +
+			"any process on this host that can acts as the principal bound to this tailnet node"
+	}
+	return found
 }
 
 // probeSpace reads free space on the sandbox volume against the eviction

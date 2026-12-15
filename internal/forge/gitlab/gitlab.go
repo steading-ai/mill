@@ -399,6 +399,16 @@ func (c *Client) PR(ctx context.Context, branch string) (forge.PullRequest, erro
 	return found[0].pullRequest(), nil
 }
 
+// PRByNumber is the merge request with that `iid`, whatever its branch holds
+// now.
+func (c *Client) PRByNumber(ctx context.Context, number int) (forge.PullRequest, error) {
+	var found mergeRequest
+	if err := c.call(ctx, http.MethodGet, c.path("merge_requests", strconv.Itoa(number)), nil, nil, &found); err != nil {
+		return forge.PullRequest{}, err
+	}
+	return found.pullRequest(), nil
+}
+
 // Checks is what GitLab's pipelines say about a commit.
 //
 // A project with no `.gitlab-ci.yml` has no pipelines for any commit, which
@@ -641,23 +651,17 @@ func (c *Client) MergeCommit(ctx context.Context, pr forge.PullRequest) (string,
 	return mapped.MergeCommit, nil
 }
 
-// ClosePR comments on a merge request and closes it without merging. The
-// comment goes first: a merge request that closes with no explanation is the
-// thing a person finds a week later and cannot account for.
+// ClosePR comments on a merge request and closes it without merging. For an
+// open one the comment goes first: a merge request that closes with no
+// explanation is the thing a person finds a week later and cannot account for.
 //
-// A merge request that is already closed or merged is left as it is. This is
+// A merge request that is already closed or merged is left as it is, with no
+// note either: the state is read before anything is written. This is
 // `mill restart` tidying up after a run that went sideways, and it is asked
 // for an end state, not for a transition.
 func (c *Client) ClosePR(ctx context.Context, pr forge.PullRequest, comment string) error {
 	if pr.Number == 0 {
 		return errors.New("gitlab: closing needs a merge request number")
-	}
-	if comment != "" {
-		if err := c.call(ctx, http.MethodPost,
-			c.path("merge_requests", strconv.Itoa(pr.Number), "notes"), nil,
-			map[string]any{"body": comment}, nil); err != nil {
-			return err
-		}
 	}
 	var current mergeRequest
 	if err := c.call(ctx, http.MethodGet, c.path("merge_requests", strconv.Itoa(pr.Number)), nil, nil, &current); err != nil {
@@ -665,6 +669,13 @@ func (c *Client) ClosePR(ctx context.Context, pr forge.PullRequest, comment stri
 	}
 	if state := current.pullRequest().State; state != "open" {
 		return nil
+	}
+	if comment != "" {
+		if err := c.call(ctx, http.MethodPost,
+			c.path("merge_requests", strconv.Itoa(pr.Number), "notes"), nil,
+			map[string]any{"body": comment}, nil); err != nil {
+			return err
+		}
 	}
 	return c.call(ctx, http.MethodPut, c.path("merge_requests", strconv.Itoa(pr.Number)), nil,
 		map[string]any{"state_event": "close"}, nil)

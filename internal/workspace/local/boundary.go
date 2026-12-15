@@ -100,7 +100,7 @@ func (w *Workspace) BeginStep(ctx context.Context, ordinal int) error {
 	if handle == nil {
 		return ErrNotCreated
 	}
-	w.killOnce.Do(func() { w.killMode = w.probeKillMode(ctx) })
+	w.killOnce.Do(func() { w.killMode, w.scopeNoExpand = w.probeKillMode(ctx, handle.RunID) })
 
 	name := stepName(handle.RunID, ordinal)
 	w.stepMu.Lock()
@@ -220,6 +220,17 @@ func (w *Workspace) reap(ctx context.Context, step *stepState, mode killMode) er
 	return nil
 }
 
+// scopeNoExpandFlag keeps systemd-run from expanding $ in a scoped command's
+// own command line. systemd 254 added the switch, and until 258 warns on
+// every scope whose command line has a $ and does not carry it; 258 made
+// expanding the default for --scope (systemd's NEWS, 254 and 258). Expanding
+// replaces a ${VAR} anywhere in an argument, from systemd-run's environment
+// and with nothing when it is unset there, so
+// `sh -c 'for f in a b; do echo "${f}"; done'` would echo two empty lines.
+// A systemd older than 254 refuses the switch, and does not expand either,
+// so for it the flag is simply left off.
+const scopeNoExpandFlag = "--expand-environment=no"
+
 // probeKillMode reports whether this account's session can run a systemd
 // --user scope, by actually running one: `systemd-run --user --scope` needs
 // a real user session (logind, an active D-Bus connection) that a bare
@@ -227,17 +238,45 @@ func (w *Workspace) reap(ctx context.Context, step *stepState, mode killMode) er
 // reliable way to find out is to ask for the exact shape EndStep will later
 // stop. It asks with the bus variables every scoped command's systemd-run
 // is given (wrapScope), so what the probe finds is what a step gets.
-func (w *Workspace) probeKillMode(ctx context.Context) killMode {
+//
+// It asks with scopeNoExpandFlag, as steps will, and again without it only
+// when systemd-run refused that very switch; noExpand is whether steps
+// carry it. Any other failure means no scope here: the workspace falls back
+// to process groups, and says so, because a detached daemon then outlives
+// its step.
+func (w *Workspace) probeKillMode(ctx context.Context, runID string) (mode killMode, noExpand bool) {
 	attempt, err := newAttempt()
+	if err == nil {
+		scope := []string{"--user", "--scope", "--collect", "--unit=mill-probe-" + strconv.Itoa(os.Getpid()) + "-" + attempt}
+		noExpand = true
+		_, err = w.runUserTool(ctx, "systemd-run", slices.Concat(scope, []string{scopeNoExpandFlag, "--", "true"})...)
+		if refusedSwitch(err, scopeNoExpandFlag) {
+			noExpand = false
+			_, err = w.runUserTool(ctx, "systemd-run", slices.Concat(scope, []string{"--", "true"})...)
+		}
+	}
 	if err != nil {
-		return killModeGroup
+		w.notice("run %s: no systemd --user scope, so its steps are reaped by process group, and a process that detaches into a session of its own outlives its step: %v", runID, err)
+		return killModeGroup, false
 	}
-	unit := "mill-probe-" + strconv.Itoa(os.Getpid()) + "-" + attempt
-	if _, err := w.runUserTool(ctx, "systemd-run",
-		"--user", "--scope", "--collect", "--unit="+unit, "--", "true"); err != nil {
-		return killModeGroup
+	return killModeScope, noExpand
+}
+
+// refusedSwitch reports whether err is a systemd tool that exited because
+// it does not know the switch. systemd tools exit 1 for nearly everything,
+// so only the message tells: it is getopt_long's, printed before the tool
+// looks for a bus, and in English under any locale because systemd-run does
+// not set one.
+func refusedSwitch(err error, flag string) bool {
+	var exit *toolExit
+	return errors.As(err, &exit) && strings.Contains(exit.stderr, "unrecognized option '"+flag+"'")
+}
+
+// notice writes one of the workspace's own lines to [Options.Notices].
+func (w *Workspace) notice(format string, args ...any) {
+	if w.options.Notices != nil {
+		_, _ = fmt.Fprintln(w.options.Notices, w.redactor.String("workspace: "+fmt.Sprintf(format, args...)))
 	}
-	return killModeScope
 }
 
 // unitNotLoaded is systemctl's exit status for a unit that is not loaded
@@ -356,7 +395,7 @@ func (a attemptExecer) Exec(ctx context.Context, command workspace.Command) (*wo
 	step.counter++
 	unit := step.name + "-" + step.attempt + "-" + strconv.Itoa(step.counter) + ".scope"
 	step.mu.Unlock()
-	return a.w.execer.Exec(ctx, wrapScope(command, unit, a.w.grace(), userBus()))
+	return a.w.execer.Exec(ctx, wrapScope(command, unit, a.w.grace(), userBus(), a.w.scopeNoExpand))
 }
 
 // wrapScope rewrites command to run under a systemd --user scope of its
@@ -371,7 +410,10 @@ func (a attemptExecer) Exec(ctx context.Context, command workspace.Command) (*wo
 // scope. So the bus variables the command does not already carry are added
 // for systemd-run and removed by env(1) before the command starts: the
 // command sees exactly the environment its caller built.
-func wrapScope(command workspace.Command, unit string, grace time.Duration, bus map[string]string) workspace.Command {
+//
+// With noExpand, systemd-run is told not to expand $ in the command's own
+// arguments ([scopeNoExpandFlag]).
+func wrapScope(command workspace.Command, unit string, grace time.Duration, bus map[string]string, noExpand bool) workspace.Command {
 	env := maps.Clone(command.Env)
 	if env == nil {
 		env = map[string]string{}
@@ -392,7 +434,11 @@ func wrapScope(command workspace.Command, unit string, grace time.Duration, bus 
 	args := make([]string, 0, len(command.Args)+8+2*len(added))
 	args = append(args,
 		"--user", "--scope", "--unit="+unit, "--collect",
-		"--property=TimeoutStopSec="+grace.String(), "--")
+		"--property=TimeoutStopSec="+grace.String())
+	if noExpand {
+		args = append(args, scopeNoExpandFlag)
+	}
+	args = append(args, "--")
 	if len(added) > 0 {
 		args = append(args, "env")
 		for _, name := range added {
