@@ -34,13 +34,16 @@ import (
 //
 // What is copied in is a list, not `.git` less some exceptions: HEAD, the
 // branches, the index, the objects (each under the name its content has, see
-// takeObjects), a merge in progress and the ignore rules. The remote-tracking
+// takeObjects), a merge in progress and the ignore rules. Where history stops
+// in a shallow checkout is checked against the objects (takeShallow). The remote-tracking
 // refs are the mill's own, written by [Host.Clone] and by fetches from the
 // forge, which is what makes them say what the forge has ([Verbs.signed]).
 //
 // It lives beside the checkout, where no machine binds it, for as long as the
-// run's directory does. Only its objects and remote-tracking refs matter from
-// one verb to the next, and one that is missing is made again.
+// run's directory does. Only its objects, remote-tracking refs and shallow
+// file matter from one verb to the next, and one that is missing is made
+// again. What it holds is never what the checkout is taken to have: giveBack
+// decides that from the checkout itself.
 type repository struct {
 	host     Host
 	checkout string
@@ -57,10 +60,8 @@ type repository struct {
 	// for one that was not there, and heads its branches.
 	taken map[string][]byte
 	heads map[string]string
-	// What the repository held before git ran, for giveBack.
-	objects map[string]bool
-	refs    map[string]string
-	files   map[string]fs.FileInfo
+	// The work tree as it was copied in, for giveBack.
+	files map[string]fs.FileInfo
 }
 
 // use is how much of the checkout a verb needs.
@@ -134,6 +135,9 @@ func (h Host) open(ctx context.Context, checkout string, need use) (_ *repositor
 	if err := r.takeObjects(ctx); err != nil {
 		return nil, err
 	}
+	if err := r.takeShallow(ctx); err != nil {
+		return nil, err
+	}
 	if need != history {
 		if err := r.takeFiles(ctx); err != nil {
 			return nil, err
@@ -196,7 +200,7 @@ func (r *repository) prepare(ctx context.Context) error {
 	}
 	for _, entry := range entries {
 		switch entry.Name() {
-		case "config", "objects", "refs", "packed-refs", "index":
+		case "config", "objects", "refs", "packed-refs", "index", "shallow":
 		default:
 			if err := r.git.RemoveAll(entry.Name()); err != nil {
 				return err
@@ -652,14 +656,9 @@ func (r *repository) submoduleHead(name string) string {
 	return head
 }
 
-// mark notes what the repository holds before git changes it.
+// mark notes the work tree as it was copied in, so giveBack can tell what
+// git changed of it.
 func (r *repository) mark() (err error) {
-	if r.objects, err = objectsIn(r.git, "objects"); err != nil {
-		return err
-	}
-	if r.refs, err = refsIn(r.git, ".", "refs"); err != nil {
-		return err
-	}
 	r.files, err = r.treeFiles()
 	return err
 }
@@ -689,9 +688,18 @@ func (r *repository) treeFiles() (map[string]fs.FileInfo, error) {
 // errMoved is a checkout the session changed while a verb worked on its copy.
 var errMoved = errors.New("it changed while the verb ran, and was left as it is; try again")
 
-// giveBack copies what git changed into the checkout. It holds the lock
-// git's own commands hold, so a session's git and a verb do not cross.
-func (r *repository) giveBack() (err error) {
+// giveBack copies into the checkout what it lacks of the repository as git
+// left it. It holds the lock git's own commands hold, so a session's git and a
+// verb do not cross.
+//
+// What is given is decided by what the checkout has, never by what the
+// repository held before git ran: a verb that refused, or a mill stopped
+// partway, leaves objects and refs here that the checkout never got, and the
+// next verb has to give them along with its own. So a ref is given when it
+// differs from the checkout's, the merge state and the index when git changed
+// them, the work tree's files when git changed them, and with all of them
+// every object they name that the refs the checkout has do not reach.
+func (r *repository) giveBack(ctx context.Context) (err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("workspace: the checkout at %s: %w", r.checkout, err)
@@ -703,9 +711,15 @@ func (r *repository) giveBack() (err error) {
 		return err
 	}
 	defer func() { _ = lock.Close(); _ = r.theirs.Remove(indexLock) }()
-	heads, err := refsIn(r.theirs, ".git", "refs/heads")
+	theirs, err := refsIn(r.theirs, ".git", "refs")
 	if err != nil {
 		return err
+	}
+	heads := map[string]string{}
+	for name, object := range theirs {
+		if strings.HasPrefix(name, "refs/heads/") {
+			heads[name] = object
+		}
 	}
 	if !maps.Equal(heads, r.heads) {
 		return errMoved
@@ -718,22 +732,65 @@ func (r *repository) giveBack() (err error) {
 		}
 	}
 
-	if err := r.giveObjects(); err != nil {
+	ours, err := refsIn(r.git, ".", "refs")
+	if err != nil {
 		return err
 	}
-	if err := r.giveFiles(); err != nil {
-		return err
+	refs := map[string]string{}
+	for name, object := range ours {
+		if theirs[name] != object {
+			refs[name] = object
+		}
 	}
-	if err := r.giveRefs(); err != nil {
-		return err
-	}
+	state := map[string][]byte{}
 	for _, name := range stateGiven {
 		content, err := readIn(r.git, name)
 		if err != nil {
 			return err
 		}
+		if !bytes.Equal(content, r.taken[name]) || (content == nil) != (r.taken[name] == nil) {
+			state[name] = content
+		}
+	}
+	index, err := readIn(r.git, "index")
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(index, r.taken["index"]) {
+		index = nil
+	}
+
+	// What the checkout is to have, and what it says it has.
+	var want, have []string
+	for _, object := range refs {
+		want = append(want, object)
+	}
+	for _, content := range state {
+		want = append(want, namedIn(content)...)
+	}
+	for _, object := range theirs {
+		have = append(have, object)
+	}
+	for _, name := range stateGiven {
+		have = append(have, namedIn(r.taken[name])...)
+	}
+	if err := r.giveObjects(ctx, want, index != nil, have); err != nil {
+		return err
+	}
+	if err := r.giveShallow(); err != nil {
+		return err
+	}
+	if err := r.giveFiles(); err != nil {
+		return err
+	}
+	if err := r.giveRefs(refs); err != nil {
+		return err
+	}
+	for _, name := range stateGiven {
+		content, given := state[name]
 		switch {
-		case bytes.Equal(content, r.taken[name]) && (content == nil) == (r.taken[name] == nil):
+		case !given:
+			continue
 		case content == nil:
 			err = r.theirs.Remove(".git/" + name)
 		default:
@@ -742,15 +799,14 @@ func (r *repository) giveBack() (err error) {
 		if err != nil {
 			return err
 		}
-		if name == "HEAD" && !bytes.Equal(content, r.taken[name]) {
+		if name == "HEAD" {
 			if err := r.giveLog(name); err != nil {
 				return err
 			}
 		}
 	}
-	index, err := readIn(r.git, "index")
-	if err != nil || index == nil || bytes.Equal(index, r.taken["index"]) {
-		return err
+	if index == nil {
+		return nil
 	}
 	info, err := r.git.Stat("index")
 	if err != nil {
@@ -764,16 +820,20 @@ func (r *repository) giveBack() (err error) {
 		r.theirs.Rename(indexLock, ".git/index"))
 }
 
-func (r *repository) giveRefs() error {
-	refs, err := refsIn(r.git, ".", "refs")
-	if err != nil {
-		return err
+// namedIn are the object names a file of merge state holds, one a line.
+func namedIn(content []byte) []string {
+	var names []string
+	for line := range strings.Lines(string(content)) {
+		if name := strings.TrimSpace(line); objectName.MatchString(name) {
+			names = append(names, name)
+		}
 	}
+	return names
+}
+
+func (r *repository) giveRefs(refs map[string]string) error {
 	head := strings.TrimSpace(strings.TrimPrefix(string(r.taken["HEAD"]), "ref: "))
 	for _, name := range slices.Sorted(maps.Keys(refs)) {
-		if refs[name] == r.refs[name] {
-			continue
-		}
 		if err := r.theirs.MkdirAll(path.Dir(".git/"+name), 0o755); err != nil {
 			return err
 		}

@@ -151,7 +151,7 @@ func (h Host) Switch(ctx context.Context, dir, branch string) error {
 	if _, err := r.run(ctx, nil, "checkout", "-B", branch); err != nil {
 		return err
 	}
-	return r.giveBack()
+	return r.giveBack(ctx)
 }
 
 // Clone clones origin into checkout, at ref when one is named, with auth for
@@ -477,7 +477,7 @@ func (v Verbs) CatchUp(ctx context.Context, request workspace.CatchUpRequest) (w
 		return workspace.CatchUpResult{}, err
 	}
 	if base == target {
-		return workspace.CatchUpResult{UpToDate: true}, r.giveBack()
+		return workspace.CatchUpResult{UpToDate: true}, r.giveBack(ctx)
 	}
 
 	ours, err := changedFiles(ctx, r, base, "HEAD")
@@ -500,7 +500,7 @@ func (v Verbs) CatchUp(ctx context.Context, request workspace.CatchUpRequest) (w
 				return workspace.CatchUpResult{}, err
 			}
 		}
-		return workspace.CatchUpResult{Overlap: overlap}, r.giveBack()
+		return workspace.CatchUpResult{Overlap: overlap}, r.giveBack(ctx)
 	}
 
 	merge := append(checkout.Signer.GitConfig(), "merge", "--no-ff", "--no-edit", target)
@@ -510,7 +510,7 @@ func (v Verbs) CatchUp(ctx context.Context, request workspace.CatchUpRequest) (w
 	if err := v.signed(ctx, r, checkout); err != nil {
 		return workspace.CatchUpResult{}, err
 	}
-	if err := r.giveBack(); err != nil {
+	if err := r.giveBack(ctx); err != nil {
 		return workspace.CatchUpResult{}, err
 	}
 	sha, err := forge.Bind(v.Forge, forge.Step{}).Push(ctx, forge.PushRequest{
@@ -767,7 +767,7 @@ func (g gitVerbs) Commit(ctx context.Context, request workspace.CommitRequest) (
 	if !ok {
 		return workspace.CommitInfo{}, fmt.Errorf("workspace: unreadable commit record %q", out)
 	}
-	return info, r.giveBack()
+	return info, r.giveBack(ctx)
 }
 
 // pathspec renders paths as git's `-- <path>…`, or nothing.

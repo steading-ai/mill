@@ -324,6 +324,11 @@ var _ = Describe("A checkout a session works in", Label("unit"), func() {
 			Entry("says the history starts after it", func() {
 				write(in(".git/shallow"), commitOver()+"\n")
 			}),
+			Entry("says the history starts after it, and drops it", func() {
+				write(in(".git/shallow"), commitOver()+"\n")
+				Expect(os.Remove(in(".git/objects/" + unsigned[:2] + "/" + unsigned[2:]))).To(Succeed())
+			}),
+			Entry("says the history starts at it", func() { write(in(".git/shallow"), unsigned+"\n") }),
 			Entry("files a signed commit under its name until the push", func() {
 				commitOver()
 				name := in(".git/objects/" + unsigned[:2] + "/" + unsigned[2:])
@@ -422,6 +427,115 @@ var _ = Describe("A checkout a session works in", Label("unit"), func() {
 		Expect(in(".git/index.lock")).NotTo(BeAnExistingFile())
 	})
 
+	// whole is what a session's own git makes of the checkout after a verb
+	// that went through: every object a ref, the index or a merge names, and
+	// the commit before it readable.
+	whole := func() {
+		GinkgoHelper()
+		runGit(clone, "fsck", "--strict", "--no-dangling")
+		runGit(clone, "diff", "--stat", "HEAD~1", "HEAD")
+		runGit(clone, "ls-tree", "-r", "HEAD")
+	}
+
+	DescribeTable("gives the next verb's commit all it needs, after one that did not give back because",
+		func(ctx context.Context, interrupt func(cancel context.CancelFunc) func(args []string)) {
+			for index := range 5 {
+				write(in(fmt.Sprintf("made/%d.txt", index)), fmt.Sprintf("made %d\n", index))
+			}
+			stopped, cancel := context.WithCancel(ctx)
+			defer cancel()
+			spawn.before = interrupt(cancel)
+			_, err := v.Git().Commit(stopped, workspace.CommitRequest{Message: "first try"})
+			Expect(err).To(HaveOccurred())
+			spawn.before = nil
+
+			_, err = v.Git().Commit(ctx, workspace.CommitRequest{Message: "second try"})
+			Expect(err).NotTo(HaveOccurred())
+			whole()
+			Expect(runGit(clone, "show", "HEAD:made/1.txt")).To(Equal("made 1\n"))
+		},
+		Entry("the session made a branch meanwhile", func(context.CancelFunc) func([]string) {
+			return once("commit", func() { runGit(clone, "branch", "aside") })
+		}),
+		Entry("the session staged a file meanwhile", func(context.CancelFunc) func([]string) {
+			return once("commit", func() { write(in("staged.txt"), "staged\n"); runGit(clone, "add", "staged.txt") })
+		}),
+		Entry("the session committed meanwhile", func(context.CancelFunc) func([]string) {
+			return once("commit", func() { commitOn(clone, "sessions.txt", "the session's") })
+		}),
+		Entry("the mill stopped after git committed", func(cancel context.CancelFunc) func([]string) {
+			return once("log", cancel)
+		}),
+	)
+
+	It("gives a later verb what a catch-up the session made refuse had fetched", func(ctx context.Context) {
+		theirs := commitOn(origin, "theirs.txt", "theirs")
+		spawn.before = once("merge", func() { commitOn(clone, "sessions.txt", "the session's") })
+		_, err := v.CatchUp(ctx, workspace.CatchUpRequest{Target: "main"})
+		Expect(err).To(MatchError(ContainSubstring("changed")))
+		spawn.before = nil
+
+		write(in("work.txt"), "work\n")
+		_, err = v.Git().Commit(ctx, workspace.CommitRequest{Message: "worked"})
+		Expect(err).NotTo(HaveOccurred())
+		whole()
+		Expect(strings.TrimSpace(runGit(clone, "rev-parse", "refs/remotes/origin/main"))).To(Equal(theirs))
+		runGit(clone, "log", "--oneline", "refs/remotes/origin/main")
+	})
+
+	Describe("a shallow checkout", func() {
+		// verifyShallow has the mill deliver to forge, which origin's main
+		// reaches through deliver.
+		verifyShallow := func(ctx context.Context, forge string, deliver func()) {
+			GinkgoHelper()
+			Expect(runGit(clone, "rev-parse", "--is-shallow-repository")).To(Equal("true\n"))
+			log, err := v.Git().Log(ctx, workspace.LogRequest{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(log).To(HaveLen(1))
+
+			write(in("work.txt"), "work\n")
+			made, err := v.Git().Commit(ctx, workspace.CommitRequest{Message: "worked"})
+			Expect(err).NotTo(HaveOccurred())
+			log, err = v.Git().Log(ctx, workspace.LogRequest{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(log).To(HaveLen(2))
+			_, err = v.ForgeVerbs().Push(ctx, workspace.PushRequest{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(strings.TrimSpace(runGit(forge, "rev-parse", "feature-x"))).To(Equal(made.SHA))
+
+			commitOn(origin, "theirs.txt", "theirs")
+			deliver()
+			caught, err := v.CatchUp(ctx, workspace.CatchUpRequest{Target: "main"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(caught.Merged).To(BeTrue())
+			Expect(in("theirs.txt")).To(BeAnExistingFile())
+			runGit(clone, "fsck", "--no-dangling")
+			runGit(clone, "log", "--oneline")
+		}
+		BeforeEach(func() {
+			for _, name := range []string{"one", "two"} {
+				commitOn(origin, name+".txt", name)
+			}
+		})
+
+		It("logs, commits, pushes and catches up as one cloned in full does, when the mill cloned it", func(ctx context.Context) {
+			shallow := filepath.Join(GinkgoT().TempDir(), "shallow")
+			runGit(origin, "clone", "--quiet", "--bare", "--depth", "1", "file://"+origin, shallow)
+			v.Forge = &catchUpForge{origin: shallow}
+			clone = filepath.Join(GinkgoT().TempDir(), "clone")
+			Expect(v.Host.Clone(ctx, forge.GitAuth{}, shallow, "", clone)).To(Succeed())
+			Expect(v.Host.Switch(ctx, clone, "feature-x")).To(Succeed())
+			verifyShallow(ctx, shallow, func() { runGit(origin, "push", "--quiet", shallow, "main") })
+		})
+
+		It("logs, commits, pushes and catches up as one cloned in full does, when the run is older than the mill's repository", func(ctx context.Context) {
+			clone = filepath.Join(GinkgoT().TempDir(), "clone")
+			runGit(origin, "clone", "--quiet", "--depth", "1", "file://"+origin, clone)
+			runGit(clone, "checkout", "--quiet", "-b", "feature-x")
+			verifyShallow(ctx, origin, func() {})
+		})
+	})
+
 	It("shares no file with a repository on the host it was cloned from, a linked work tree included", func(ctx context.Context) {
 		linked := filepath.Join(GinkgoT().TempDir(), "linked")
 		runGit(origin, "worktree", "add", "--quiet", "-b", "linked", linked)
@@ -512,6 +626,17 @@ var _ = Describe("A checkout a session works in", Label("unit"), func() {
 		})
 	})
 })
+
+// once acts the first time git is spawned for a command with word in it.
+func once(word string, act func()) func(args []string) {
+	done := false
+	return func(args []string) {
+		if !done && contains(args, word) {
+			done = true
+			act()
+		}
+	}
+}
 
 func contains(args []string, word string) bool {
 	for _, arg := range args {
