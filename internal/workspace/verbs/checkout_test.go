@@ -469,6 +469,43 @@ var _ = Describe("A checkout a session works in", Label("unit"), func() {
 		}),
 	)
 
+	It("keeps a commit the session made while the verb gave back, with git's plumbing", func(ctx context.Context) {
+		var made string
+		spawn.before = once("rev-list", func() {
+			tip := strings.TrimSpace(runGit(clone, "rev-parse", "refs/heads/feature-x"))
+			made = strings.TrimSpace(runGit(clone, "commit-tree", tip+"^{tree}", "-p", tip, "-m", "session"))
+			runGit(clone, "update-ref", "refs/heads/feature-x", made, tip)
+		})
+		_, err := v.Git().Commit(ctx, workspace.CommitRequest{Message: "mill", AllowEmpty: true})
+		Expect(err).To(MatchError(ContainSubstring("try again")))
+		Expect(runGit(clone, "rev-parse", "refs/heads/feature-x")).To(Equal(made + "\n"))
+	})
+
+	It("leaves nothing in the work tree when giving a file fails", func(ctx context.Context) {
+		commitOn(origin, "theirs.txt", "theirs")
+		spawn.before = once("rev-list", func() { write(in("theirs.txt/inside"), "the session's\n") })
+		_, err := v.CatchUp(ctx, workspace.CatchUpRequest{Target: "main"})
+		Expect(err).To(HaveOccurred())
+		spawn.before = nil
+		var left []string
+		Expect(filepath.WalkDir(clone, func(name string, entry fs.DirEntry, err error) error {
+			if entry != nil && entry.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			if entry != nil && strings.HasPrefix(entry.Name(), ".mill") {
+				left = append(left, name)
+			}
+			return err
+		})).To(Succeed())
+		Expect(left).To(BeEmpty())
+
+		Expect(os.RemoveAll(in("theirs.txt"))).To(Succeed())
+		_, err = v.Git().Commit(ctx, workspace.CommitRequest{Message: "worked", AllowEmpty: true})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(in(".git/mill-file")).NotTo(BeAnExistingFile())
+		whole()
+	})
+
 	Describe("a mill stopped while it gave back", func() {
 		// stopGiving leaves the checkout and the mill's directory as a mill
 		// killed partway through giving back would: its lock on the
@@ -500,6 +537,28 @@ var _ = Describe("A checkout a session works in", Label("unit"), func() {
 			_, err := v.Git().Commit(ctx, workspace.CommitRequest{Message: "worked"})
 			Expect(err).NotTo(HaveOccurred())
 			runGit(clone, "add", "--all")
+			whole()
+		})
+
+		It("leaves no lock on a ref it was giving", func(ctx context.Context) {
+			mark := filepath.Join(filepath.Dir(clone), ".mill-clone", "giving")
+			write(in("work.txt"), "work\n")
+			_, err := v.Git().Commit(ctx, workspace.CommitRequest{Message: "worked"})
+			Expect(err).NotTo(HaveOccurred())
+			// What giveBack notes as it takes a ref's lock, left as a mill
+			// stopped before it renamed the lock into place would leave it.
+			lock := in(".git/refs/heads/feature-x.lock")
+			write(lock, runGit(clone, "rev-parse", "HEAD"))
+			info, err := os.Stat(lock)
+			Expect(err).NotTo(HaveOccurred())
+			stat := info.Sys().(*syscall.Stat_t)
+			noted := fmt.Appendf(nil, "%d %d .git/refs/heads/feature-x.lock\n", stat.Dev, stat.Ino)
+			Expect(os.WriteFile(mark, noted, 0o600)).To(Succeed())
+
+			write(in("more.txt"), "more\n")
+			_, err = v.Git().Commit(ctx, workspace.CommitRequest{Message: "more"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(lock).NotTo(BeAnExistingFile())
 			whole()
 		})
 

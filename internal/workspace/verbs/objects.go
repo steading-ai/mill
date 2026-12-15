@@ -107,7 +107,7 @@ func (r *repository) takePack(name string) error {
 		if _, err := r.theirs.Lstat(from); kind == ".rev" && errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if err := giveFile(r.theirs, from, r.git, path.Join("objects", stem+kind)); err != nil {
+		if err := giveFile(r.theirs, from, r.git, path.Join("objects", stem+kind), "objects/"+givingObject); err != nil {
 			return err
 		}
 	}
@@ -243,7 +243,7 @@ func (r *repository) givePack(ctx context.Context, objects string) error {
 		return err
 	}
 	for _, kind := range []string{"pack", "idx"} {
-		if err := giveFile(ours, "pack-"+sum+"."+kind, r.theirs, ".git/objects/pack/pack-"+sum+"."+kind); err != nil {
+		if err := giveFile(ours, "pack-"+sum+"."+kind, r.theirs, ".git/objects/pack/pack-"+sum+"."+kind, ".git/objects/"+givingObject); err != nil {
 			return err
 		}
 	}
@@ -254,12 +254,12 @@ func (r *repository) giveObject(from, to string) error {
 	if err := r.theirs.MkdirAll(path.Dir(to), 0o755); err != nil {
 		return err
 	}
-	return giveFile(r.git, from, r.theirs, to)
+	return giveFile(r.git, from, r.theirs, to, ".git/objects/"+givingObject)
 }
 
 // giveFile copies an object's file from one tree to another, read-only and
-// whole or not at all. One already there is left as it is.
-func giveFile(from workspace.Tree, name string, into workspace.Tree, to string) error {
+// whole or not at all, through beside. One already there is left as it is.
+func giveFile(from workspace.Tree, name string, into workspace.Tree, to, beside string) error {
 	if _, err := into.Lstat(to); err == nil {
 		return nil
 	}
@@ -272,7 +272,6 @@ func giveFile(from workspace.Tree, name string, into workspace.Tree, to string) 
 	if err != nil {
 		return err
 	}
-	beside := path.Join(path.Dir(to), "tmp_obj_"+path.Base(to))
 	if err := into.RemoveAll(beside); err != nil {
 		return err
 	}
@@ -416,5 +415,5 @@ func (r *repository) giveShallow() error {
 		return nil
 	}
 	slices.Sort(merged)
-	return r.replace(".git/shallow", []byte(strings.Join(merged, "\n")+"\n"))
+	return r.replace(".git/shallow", []byte(strings.Join(merged, "\n")+"\n"), nil)
 }

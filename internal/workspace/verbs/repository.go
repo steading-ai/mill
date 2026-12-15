@@ -793,13 +793,11 @@ func (r *repository) giveBack(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	held, err := lock.Stat()
-	if err == nil {
-		err = os.WriteFile(filepath.Join(r.dir, givingMark), []byte(fileID(held)), 0o600)
-	}
+	err = r.noteLock(indexLock, lock)
 	defer func() {
 		_ = lock.Close()
 		_ = r.theirs.Remove(indexLock)
+		_ = r.unwrite()
 		_ = os.Remove(filepath.Join(r.dir, givingMark))
 	}()
 	if err != nil {
@@ -886,20 +884,21 @@ func (r *repository) giveBack(ctx context.Context) (err error) {
 			return err
 		}
 	}
-	if err := r.giveRefs(refs); err != nil {
+	if err := r.giveRefs(refs, theirs); err != nil {
 		return err
 	}
 	for _, name := range stateGiven {
 		content, given := state[name]
-		switch {
-		case !given:
+		if !given {
 			continue
-		case content == nil:
-			err = r.theirs.Remove(".git/" + name)
-		default:
-			err = r.replace(".git/"+name, content)
 		}
-		if err != nil {
+		unchanged := func() error {
+			if now, err := readIn(r.theirs, ".git/"+name); err != nil || !bytes.Equal(now, r.taken[name]) {
+				return errors.Join(err, errMoved)
+			}
+			return nil
+		}
+		if err := r.replace(".git/"+name, content, unchanged); err != nil {
 			return err
 		}
 		if name == "HEAD" {
@@ -929,6 +928,13 @@ const (
 	// givingMark, in the mill's directory, names the lock giveBack holds,
 	// so the lock of a mill stopped in giveBack is known for its own.
 	givingMark = "giving"
+	// givingFile and givingObject are where giveBack writes a file of the
+	// work tree, below .git, and an object, below the objects, before it
+	// renames them into place. One name each, so a mill stopped halfway
+	// leaves one file, which the next verb removes, and never one in the
+	// work tree for a commit to pick up.
+	givingFile   = "mill-file"
+	givingObject = "mill-object"
 )
 
 // fileID tells one file from every other on the host.
@@ -939,26 +945,72 @@ func fileID(info fs.FileInfo) string {
 	return ""
 }
 
-// unlock removes the lock a mill stopped in giveBack left in the checkout,
-// and no other: one the session's git holds is a different file.
+// noteLock writes down, in the mill's own directory, which file a lock
+// giveBack took in the checkout is.
+func (r *repository) noteLock(name string, file *os.File) error {
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	mark, err := os.OpenFile(filepath.Join(r.dir, givingMark), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) //nolint:gosec // the mill's own directory
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(mark, "%s %s\n", fileID(info), name)
+	return errors.Join(err, mark.Close())
+}
+
+// unlock removes the locks a mill stopped in giveBack left in the checkout,
+// and no other: one the session's git took since is a different file.
 func (r *repository) unlock() error {
 	mark := filepath.Join(r.dir, givingMark)
-	id, err := os.ReadFile(mark) //nolint:gosec // the mill's own directory
+	noted, err := os.ReadFile(mark) //nolint:gosec // the mill's own directory
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if info, err := r.theirs.Lstat(indexLock); err == nil && len(id) > 0 && fileID(info) == string(id) {
-		if err := r.theirs.Remove(indexLock); err != nil {
+	for line := range strings.Lines(string(noted)) {
+		dev, rest, _ := strings.Cut(strings.TrimSpace(line), " ")
+		ino, name, _ := strings.Cut(rest, " ")
+		info, err := r.theirs.Lstat(name)
+		if err != nil || fileID(info) != dev+" "+ino || !strings.HasSuffix(name, ".lock") {
+			continue
+		}
+		if err := r.theirs.Remove(name); err != nil {
 			return err
 		}
 	}
-	return os.Remove(mark)
+	return errors.Join(r.unwrite(), os.Remove(mark))
+}
+
+// unwrite removes what giveBack was writing when it stopped.
+func (r *repository) unwrite() error {
+	return errors.Join(
+		r.theirs.RemoveAll(".git/"+givingFile),
+		r.theirs.RemoveAll(".git/objects/"+givingObject))
 }
 
 // namedIn are the object names a file of merge state holds, one a line.
+// refNow is what a ref of the checkout names now, loose or packed.
+func (r *repository) refNow(name string) (string, error) {
+	content, err := readIn(r.theirs, ".git/"+name)
+	if err != nil {
+		return "", err
+	}
+	if content != nil {
+		return strings.TrimSpace(string(content)), nil
+	}
+	packed, err := readIn(r.theirs, ".git/packed-refs")
+	for line := range strings.Lines(string(packed)) {
+		if object, ref, _ := strings.Cut(strings.TrimSpace(line), " "); ref == name {
+			return object, err
+		}
+	}
+	return "", err
+}
+
 func namedIn(content []byte) []string {
 	var names []string
 	for line := range strings.Lines(string(content)) {
@@ -969,13 +1021,20 @@ func namedIn(content []byte) []string {
 	return names
 }
 
-func (r *repository) giveRefs(refs map[string]string) error {
+func (r *repository) giveRefs(refs, theirs map[string]string) error {
 	head := strings.TrimSpace(strings.TrimPrefix(string(r.taken["HEAD"]), "ref: "))
 	for _, name := range slices.Sorted(maps.Keys(refs)) {
 		if err := r.theirs.MkdirAll(path.Dir(".git/"+name), 0o755); err != nil {
 			return err
 		}
-		if err := r.replace(".git/"+name, []byte(refs[name]+"\n")); err != nil {
+		was := theirs[name]
+		unchanged := func() error {
+			if now, err := r.refNow(name); err != nil || now != was {
+				return errors.Join(err, errMoved)
+			}
+			return nil
+		}
+		if err := r.replace(".git/"+name, []byte(refs[name]+"\n"), unchanged); err != nil {
 			return err
 		}
 		if err := r.giveLog(name); err != nil {
@@ -1005,18 +1064,32 @@ func (r *repository) giveLog(ref string) error {
 	if err != nil {
 		return err
 	}
-	return errors.Join(r.git.Remove("logs/"+ref), r.replace(name, append(current, lines...)))
+	return errors.Join(r.git.Remove("logs/"+ref), r.replace(name, append(current, lines...), nil))
 }
 
 // replace puts a file in the checkout in place of whatever is at its name.
-func (r *repository) replace(name string, content []byte) error {
+// replace writes a file of the checkout's .git the way git does, under its
+// lock, and when unchanged is given only if it says, under that lock, that
+// nothing moved the file since the verb took it in. A nil content removes it.
+func (r *repository) replace(name string, content []byte, unchanged func() error) error {
 	lock := name + ".lock"
 	file, err := r.theirs.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
-	_, err = file.Write(content)
+	err = r.noteLock(lock, file)
+	if err == nil && unchanged != nil {
+		err = unchanged()
+	}
+	if err == nil {
+		_, err = file.Write(content)
+	}
 	if err = errors.Join(err, file.Close()); err == nil {
+		if content == nil {
+			err = r.theirs.Remove(name)
+			_ = r.theirs.Remove(lock)
+			return err
+		}
 		err = r.theirs.Rename(lock, name)
 	}
 	if err != nil {
@@ -1057,7 +1130,7 @@ func (r *repository) giveFile(name string, info fs.FileInfo) error {
 	if info.IsDir() {
 		return r.theirs.MkdirAll(name, 0o755)
 	}
-	beside := path.Join(path.Dir(name), ".mill-"+path.Base(name))
+	beside := ".git/" + givingFile
 	if err := r.theirs.RemoveAll(beside); err != nil {
 		return err
 	}
