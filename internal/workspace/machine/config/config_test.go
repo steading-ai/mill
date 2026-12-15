@@ -45,6 +45,19 @@ func byName(caches []config.Cache, name string) config.Cache {
 }
 
 var _ = Describe("mill.toml", Label("unit"), func() {
+	DescribeTable("is not read through a link that leaves the checkout", func(name string) {
+		host := filepath.Join(GinkgoT().TempDir(), "secret")
+		Expect(os.WriteFile(host, []byte("[cache.host]\npath = \"/home/agent/host\"\n[tools]\ngo = \"1\"\n"), 0o600)).To(Succeed())
+		dir := checkout(nil)
+		Expect(os.Symlink(host, filepath.Join(dir, name))).To(Succeed())
+
+		_, _, err := config.Load(dir)
+		Expect(err).To(HaveOccurred())
+	},
+		Entry("mill.toml", "mill.toml"),
+		Entry("mise.toml", "mise.toml"),
+	)
+
 	Describe("Ecosystem defaults follow mise.toml", func() {
 		It("declares the go and node lineages and no others", func() {
 			cfg, findings, err := config.Load(checkout(map[string]string{"mise.toml": goAndNode}))

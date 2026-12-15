@@ -4,11 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/steading-ai/mill/internal/workspace"
 )
 
 // defaultCache is one row of docs/sandbox.md §Caching's defaults table.
@@ -59,8 +60,8 @@ func Defaults(tools []string) []Cache {
 // through mise's `core:` backend counts as the bare name. An absent file is
 // no tools; an unreadable one is a finding, so a broken mise.toml costs the
 // ecosystem defaults and nothing else.
-func readTools(name string) ([]string, []Finding, error) {
-	data, err := os.ReadFile(name)
+func readTools(checkout string) ([]string, []Finding, error) {
+	data, err := workspace.ReadIn(checkout, MiseFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, nil
 	}

@@ -282,7 +282,7 @@ func (w *Workspace) open(ctx context.Context, dir string, spec workspace.Spec) (
 	if branch != "" && current != branch {
 		// -B rather than -b: a workspace recreated from the run's branch
 		// already has it, and a resume must land on it either way.
-		if _, err := w.git(ctx, checkout, "checkout", "-B", branch); err != nil {
+		if err := w.verbs.Host.Switch(ctx, checkout, branch); err != nil {
 			return nil, err
 		}
 		current = branch
@@ -537,10 +537,12 @@ func (w *Workspace) Exec(ctx context.Context, command workspace.Command) (*works
 	if handle == nil {
 		return nil, ErrNotCreated
 	}
-	dir, err := w.resolve(command.Dir)
+	tree, name, err := w.tree(command.Dir)
 	if err != nil {
 		return nil, err
 	}
+	dir := filepath.Join(tree.Name(), name)
+	_ = tree.Close()
 	w.mu.RLock()
 	token := w.token
 	w.mu.RUnlock()
@@ -577,11 +579,12 @@ func (w *Workspace) SessionExec() workspace.Execer { return attemptExecer{w: w} 
 
 // Read reads a file in the checkout.
 func (w *Workspace) Read(_ context.Context, path string) ([]byte, error) {
-	resolved, err := w.resolve(path)
+	tree, name, err := w.tree(path)
 	if err != nil {
 		return nil, err
 	}
-	content, err := os.ReadFile(resolved) //nolint:gosec // resolve confines the path to the checkout
+	defer func() { _ = tree.Close() }()
+	content, err := tree.ReadFile(name)
 	if err != nil {
 		return nil, fmt.Errorf("workspace: read %s: %w", path, err)
 	}
@@ -590,14 +593,15 @@ func (w *Workspace) Read(_ context.Context, path string) ([]byte, error) {
 
 // Write writes a file in the checkout, creating the directories above it.
 func (w *Workspace) Write(_ context.Context, path string, content []byte) error {
-	resolved, err := w.resolve(path)
+	tree, name, err := w.tree(path)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
+	defer func() { _ = tree.Close() }()
+	if err := tree.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 		return fmt.Errorf("workspace: write %s: %w", path, err)
 	}
-	if err := os.WriteFile(resolved, content, 0o644); err != nil { //nolint:gosec // a file in a checkout, inside a directory only the mill's account can read
+	if err := tree.WriteFile(name, content, 0o644); err != nil {
 		return fmt.Errorf("workspace: write %s: %w", path, err)
 	}
 	return nil
@@ -605,11 +609,12 @@ func (w *Workspace) Write(_ context.Context, path string, content []byte) error 
 
 // List lists a directory in the checkout.
 func (w *Workspace) List(_ context.Context, path string) ([]workspace.Entry, error) {
-	resolved, err := w.resolve(path)
+	tree, name, err := w.tree(path)
 	if err != nil {
 		return nil, err
 	}
-	read, err := os.ReadDir(resolved)
+	defer func() { _ = tree.Close() }()
+	read, err := tree.ReadDir(name)
 	if err != nil {
 		return nil, fmt.Errorf("workspace: list %s: %w", path, err)
 	}
@@ -747,58 +752,18 @@ func cwdSlug(cwd string) string {
 	return strings.ReplaceAll(slug, ".", "-")
 }
 
-// resolve turns a path a session named into an absolute one inside the
-// checkout, or refuses. Symlinks are followed on the part of the path that
-// exists, so a link out of the tree is caught rather than trusted.
-func (w *Workspace) resolve(path string) (string, error) {
+// tree is the checkout, opened for a path a session named, and the path's
+// name in it.
+func (w *Workspace) tree(path string) (workspace.Tree, string, error) {
 	handle := w.snapshot()
 	if handle == nil {
-		return "", ErrNotCreated
+		return workspace.Tree{}, "", ErrNotCreated
 	}
-	root, err := filepath.EvalSymlinks(handle.Root)
+	tree, name, err := workspace.TreeAt(handle.Root, path)
 	if err != nil {
-		return "", fmt.Errorf("workspace: resolve checkout: %w", err)
+		return workspace.Tree{}, "", fmt.Errorf("workspace: %w", err)
 	}
-	candidate := path
-	if candidate == "" {
-		candidate = "."
-	}
-	if !filepath.IsAbs(candidate) {
-		candidate = filepath.Join(root, candidate)
-	}
-	candidate = filepath.Clean(candidate)
-	if !within(root, candidate) {
-		return "", fmt.Errorf("workspace: %s: %w", path, workspace.ErrOutsideTree)
-	}
-	// Whatever of the path already exists may be a symlink; the part that
-	// does not cannot be one yet.
-	existing := candidate
-	for {
-		if _, err := os.Lstat(existing); err == nil {
-			break
-		}
-		parent := filepath.Dir(existing)
-		if parent == existing {
-			break
-		}
-		existing = parent
-	}
-	resolved, err := filepath.EvalSymlinks(existing)
-	if err != nil {
-		return "", fmt.Errorf("workspace: %s: %w", path, err)
-	}
-	if !within(root, resolved) {
-		return "", fmt.Errorf("workspace: %s: %w", path, workspace.ErrOutsideTree)
-	}
-	return candidate, nil
-}
-
-// within reports whether path is root or below it.
-func within(root, path string) bool {
-	if path == root {
-		return true
-	}
-	return strings.HasPrefix(path, root+string(filepath.Separator))
+	return tree, name, nil
 }
 
 // git runs one git command against dir and returns its standard output,

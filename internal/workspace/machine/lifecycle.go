@@ -250,7 +250,7 @@ func (w *Workspace) checkoutBranch(ctx context.Context, checkout string, spec wo
 	}
 	branch := workspace.BranchFor(spec.NodeRef)
 	if branch != "" && current != branch {
-		if _, err := w.verbs.Host.Run(ctx, checkout, nil, "checkout", "-B", branch); err != nil {
+		if err := w.verbs.Host.Switch(ctx, checkout, branch); err != nil {
 			return "", err
 		}
 		current = branch

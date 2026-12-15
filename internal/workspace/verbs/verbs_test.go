@@ -104,11 +104,11 @@ var _ = Describe("Git on the host", Label("unit"), func() {
 		out, err := host.Run(ctx, dir, map[string]string{"EXTRA": "value"}, "rev-parse", "--abbrev-ref", "HEAD")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(strings.TrimSpace(out)).To(Equal("main"))
-		Expect(execs.commands).To(HaveLen(1))
-		command := execs.commands[0]
+		command := execs.commands[len(execs.commands)-1]
 		Expect(command.Path).To(Equal("git"))
+		Expect(command.Dir).NotTo(HavePrefix(dir), "git never runs in the checkout")
 		Expect(command.Args).To(Equal([]string{
-			"-C", dir,
+			"-C", command.Dir,
 			"-c", "core.fsmonitor=false",
 			"-c", "core.hooksPath=/dev/null",
 			"-c", "diff.ignoreSubmodules=all",
@@ -116,11 +116,10 @@ var _ = Describe("Git on the host", Label("unit"), func() {
 			"-c", "push.recurseSubmodules=no",
 			"rev-parse", "--abbrev-ref", "HEAD",
 		}), "the directory, then the hardening -c flags, then the verb")
-		Expect(command.Dir).To(Equal(dir))
 		Expect(command.Env).To(HaveKeyWithValue("GIT_CONFIG_GLOBAL", os.DevNull))
 		Expect(command.Env).To(HaveKeyWithValue("GIT_CONFIG_SYSTEM", os.DevNull))
 		Expect(command.Env).To(HaveKeyWithValue("GIT_TERMINAL_PROMPT", "0"))
-		Expect(command.Env).To(HaveKeyWithValue("HOME", filepath.Dir(dir)), "a home outside the tree")
+		Expect(command.Env).To(HaveKeyWithValue("HOME", filepath.Dir(command.Dir)), "a home outside the tree")
 		Expect(command.Env).To(HaveKeyWithValue("EXTRA", "value"))
 	})
 

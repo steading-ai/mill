@@ -36,6 +36,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/steading-ai/mill/internal/workspace"
 	"github.com/steading-ai/mill/internal/workspace/machine/driver"
 )
 
@@ -179,7 +180,7 @@ func HashKey(checkout string, files []string) (string, error) {
 	for _, name := range files {
 		h.Write([]byte(name))
 		h.Write([]byte{0})
-		content, err := os.ReadFile(filepath.Join(checkout, name)) //nolint:gosec // a declared file in the checkout
+		content, err := workspace.ReadIn(checkout, name)
 		switch {
 		case err == nil:
 			h.Write(content)

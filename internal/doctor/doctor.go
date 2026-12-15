@@ -144,8 +144,7 @@ func trustedBy(workspaceDir, blob string) ([]string, error) {
 			continue
 		}
 		for _, name := range allowedSignersNames {
-			path := filepath.Join(workspaceDir, entry.Name(), "checkout", name)
-			raw, err := os.ReadFile(path) //nolint:gosec // a path under the worker's own workspace directory
+			raw, err := workspace.ReadIn(filepath.Join(workspaceDir, entry.Name(), "checkout"), name)
 			if err != nil {
 				continue
 			}

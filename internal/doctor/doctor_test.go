@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -80,6 +81,21 @@ var _ = Describe("The signing probe", Label("unit"), func() {
 		result := doctor.Signing(ctx, workspaceDir, "mill", "mill@example.test", source)
 		Expect(result.OK).To(BeFalse())
 		Expect(result.Reason).NotTo(ContainSubstring("no project's allowed_signers names it"))
+	})
+
+	It("is neither held up by a pipe a session left in a checkout nor led out of one by a link", func(ctx context.Context) {
+		key := generate(ctx)
+		checkout := filepath.Join(workspaceDir, "run", "checkout")
+		Expect(os.MkdirAll(checkout, 0o700)).To(Succeed())
+		Expect(syscall.Mkfifo(filepath.Join(checkout, "allowed_signers"), 0o600)).To(Succeed())
+		Expect(os.Symlink(key.AllowedSigners, filepath.Join(checkout, ".allowed_signers"))).To(Succeed())
+
+		answered := make(chan doctor.Result, 1)
+		go func() { answered <- doctor.Signing(ctx, workspaceDir, "mill", "mill@example.test", nil) }()
+		var result doctor.Result
+		Eventually(answered, "10s").Should(Receive(&result))
+		Expect(result.OK).To(BeFalse())
+		Expect(result.Reason).To(ContainSubstring("no project's allowed_signers names it"))
 	})
 })
 

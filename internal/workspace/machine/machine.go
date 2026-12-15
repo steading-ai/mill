@@ -786,11 +786,12 @@ func (w *Workspace) Candidate(ctx context.Context, step string) error {
 
 // Read reads a file in the checkout.
 func (w *Workspace) Read(_ context.Context, path string) ([]byte, error) {
-	resolved, err := w.resolve(path)
+	tree, name, err := w.tree(path)
 	if err != nil {
 		return nil, err
 	}
-	content, err := os.ReadFile(resolved) //nolint:gosec // resolve confines the path to the checkout
+	defer func() { _ = tree.Close() }()
+	content, err := tree.ReadFile(name)
 	if err != nil {
 		return nil, fmt.Errorf("machine: read %s: %w", path, err)
 	}
@@ -799,14 +800,15 @@ func (w *Workspace) Read(_ context.Context, path string) ([]byte, error) {
 
 // Write writes a file in the checkout, creating the directories above it.
 func (w *Workspace) Write(_ context.Context, path string, content []byte) error {
-	resolved, err := w.resolve(path)
+	tree, name, err := w.tree(path)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
+	defer func() { _ = tree.Close() }()
+	if err := tree.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 		return fmt.Errorf("machine: write %s: %w", path, err)
 	}
-	if err := os.WriteFile(resolved, content, 0o644); err != nil { //nolint:gosec // a file in a checkout the machine's agent reads
+	if err := tree.WriteFile(name, content, 0o644); err != nil {
 		return fmt.Errorf("machine: write %s: %w", path, err)
 	}
 	return nil
@@ -814,11 +816,12 @@ func (w *Workspace) Write(_ context.Context, path string, content []byte) error 
 
 // List lists a directory in the checkout.
 func (w *Workspace) List(_ context.Context, path string) ([]workspace.Entry, error) {
-	resolved, err := w.resolve(path)
+	tree, name, err := w.tree(path)
 	if err != nil {
 		return nil, err
 	}
-	read, err := os.ReadDir(resolved)
+	defer func() { _ = tree.Close() }()
+	read, err := tree.ReadDir(name)
 	if err != nil {
 		return nil, fmt.Errorf("machine: list %s: %w", path, err)
 	}
@@ -863,52 +866,18 @@ func (w *Workspace) snapshot() *workspace.Handle {
 	return &handle
 }
 
-// resolve turns a path a session named into an absolute one inside the
-// checkout, or refuses. Symlinks are followed on the part that exists.
-func (w *Workspace) resolve(path string) (string, error) {
+// tree is the checkout, opened for a path a session named, and the path's
+// name in it.
+func (w *Workspace) tree(path string) (workspace.Tree, string, error) {
 	handle := w.snapshot()
 	if handle == nil {
-		return "", ErrNotCreated
+		return workspace.Tree{}, "", ErrNotCreated
 	}
-	root, err := filepath.EvalSymlinks(handle.Root)
+	tree, name, err := workspace.TreeAt(handle.Root, path)
 	if err != nil {
-		return "", fmt.Errorf("machine: resolve checkout: %w", err)
+		return workspace.Tree{}, "", fmt.Errorf("machine: %w", err)
 	}
-	candidate := path
-	if candidate == "" {
-		candidate = "."
-	}
-	if !filepath.IsAbs(candidate) {
-		candidate = filepath.Join(root, candidate)
-	}
-	candidate = filepath.Clean(candidate)
-	if !within(root, candidate) {
-		return "", fmt.Errorf("machine: %s: %w", path, workspace.ErrOutsideTree)
-	}
-	existing := candidate
-	for {
-		if _, err := os.Lstat(existing); err == nil {
-			break
-		}
-		parent := filepath.Dir(existing)
-		if parent == existing {
-			break
-		}
-		existing = parent
-	}
-	resolved, err := filepath.EvalSymlinks(existing)
-	if err != nil {
-		return "", fmt.Errorf("machine: %s: %w", path, err)
-	}
-	if !within(root, resolved) {
-		return "", fmt.Errorf("machine: %s: %w", path, workspace.ErrOutsideTree)
-	}
-	return candidate, nil
-}
-
-// within reports whether path is root or below it.
-func within(root, path string) bool {
-	return path == root || strings.HasPrefix(path, root+string(filepath.Separator))
+	return tree, name, nil
 }
 
 // The workspace satisfies the interfaces the run loop wants of one.

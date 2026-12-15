@@ -188,13 +188,17 @@ var _ = Describe("The machine workspace's git and forge verbs", Label("unit"), f
 		Expect(err).NotTo(HaveOccurred())
 		Expect(checks).To(Equal(workspace.ChecksResult{SHA: committed.SHA, Status: forge.Success}))
 
-		By("then each is a host-side git invocation against the run's workspace directory")
+		By("then each is a host-side git invocation in the run's directory")
 		seen := map[string]bool{}
 		invocations := execs.git()
 		Expect(invocations).NotTo(BeEmpty())
 		for _, command := range invocations {
-			Expect(command.Args[:2]).To(Equal([]string{"-C", checkout}), "git %s ran against %v", subcommand(command.Args), command.Args)
-			Expect(command.Dir).To(Equal(checkout))
+			Expect(command.Args[:2]).To(Equal([]string{"-C", command.Dir}), "git %s ran against %v", subcommand(command.Args), command.Args)
+			Expect(command.Dir).To(HavePrefix(f.runDir()))
+			if command.Dir == checkout {
+				// The session's to write, so git only names what is in it.
+				Expect(subcommand(command.Args)).To(Equal("ls-files"))
+			}
 			seen[subcommand(command.Args)] = true
 		}
 		for _, verb := range []string{"status", "diff", "log", "add", "commit", "push", "rev-parse"} {
@@ -217,6 +221,21 @@ var _ = Describe("The machine workspace's git and forge verbs", Label("unit"), f
 		_, err = ws.Forge().Push(ctx, workspace.PushRequest{})
 		Expect(err).NotTo(HaveOccurred())
 		git(bare, "merge-base", "--is-ancestor", committed.SHA, "refs/heads/"+branch)
+	})
+
+	It("writes nothing on the host through a link in .git, and takes no ref for proof a commit is published", func(ctx context.Context) {
+		victim := filepath.Join(GinkgoT().TempDir(), "victim")
+		Expect(os.WriteFile(victim, []byte("the host's"), 0o600)).To(Succeed())
+		Expect(os.Symlink(victim, filepath.Join(checkout, ".git", "COMMIT_EDITMSG"))).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(checkout, "NOTES.md"), []byte("worked\n"), 0o600)).To(Succeed())
+		_, err := ws.Git().Commit(ctx, workspace.CommitRequest{Message: "mill#81: worked"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(os.ReadFile(victim)).To(Equal([]byte("the host's")))
+
+		git(checkout, "-c", "user.name=mill", "-c", "user.email=mill@core", "commit", "--quiet", "--no-gpg-sign", "--allow-empty", "--message", "sneaked")
+		git(checkout, "update-ref", "refs/remotes/x/y", "HEAD")
+		_, err = ws.Forge().Push(ctx, workspace.PushRequest{})
+		Expect(err).To(MatchError(verbs.ErrUnsigned))
 	})
 
 	It("signs the commit with the mill's key on the host, under the identity the machine's environment names", func(ctx context.Context) {

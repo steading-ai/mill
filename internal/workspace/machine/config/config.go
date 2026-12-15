@@ -13,9 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -23,6 +21,8 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/steading-ai/mill/internal/workspace"
 )
 
 // The files read from the checkout root.
@@ -151,14 +151,14 @@ type cacheTable struct {
 func Load(checkout string) (Config, []Finding, error) {
 	var findings []Finding
 
-	tools, miseFindings, err := readTools(filepath.Join(checkout, MiseFile))
+	tools, miseFindings, err := readTools(checkout)
 	if err != nil {
 		return Config{}, nil, err
 	}
 	findings = append(findings, miseFindings...)
 	config := Config{Caches: Defaults(tools)}
 
-	data, err := os.ReadFile(filepath.Join(checkout, MillFile))
+	data, err := workspace.ReadIn(checkout, MillFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return config, findings, nil
 	}
