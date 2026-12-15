@@ -65,6 +65,7 @@ const (
 // shell already set up for `skift` needs nothing more for `mill run`.
 const (
 	skiftSocketEnv  = "SKIFT_SOCKET"
+	skiftAddressEnv = "SKIFT_ADDRESS"
 	skiftProjectEnv = "SKIFT_PROJECT"
 )
 
@@ -221,7 +222,7 @@ const forgeUsage = "forge the project's repository is delivered through: github 
 
 type runOptions struct {
 	socket        string
-	skiftSocket   string
+	skiftAt       skiftTarget
 	project       string
 	workflow      string
 	tier          string
@@ -296,7 +297,7 @@ between.`,
 	}
 	f := cmd.Flags()
 	f.StringVar(&opts.socket, "socket", defaultSocketPath(), "path of the service's unix socket (default: $"+socketEnv+")")
-	f.StringVar(&opts.skiftSocket, "skift-socket", envOr(skiftSocketEnv, defaultSkiftSocket), "path of skift's unix socket (default: $"+skiftSocketEnv+")")
+	opts.skiftAt.bind(f)
 	f.StringVar(&opts.project, "project", os.Getenv(skiftProjectEnv), "skift project a bare #7 reference resolves in (default: $"+skiftProjectEnv+")")
 	f.StringVar(&opts.workflow, "workflow", "", "workflow to select when the run has none (default: assess the node and let the assessment name one)")
 	f.StringVar(&opts.tier, "tier", "", "tier that workflow stands for, which gate policies compare against (default: quick-fix, or the assessed tier)")
@@ -483,10 +484,17 @@ func newRunner(cmd *cobra.Command, opts runOptions, project, sessionRef string, 
 	if err != nil {
 		return nil, err
 	}
-	client := skift.Dial(opts.skiftSocket, project,
+	client, err := opts.skiftAt.dial(project,
 		skift.WithAgentRef(worker),
 		skift.WithSessionRef(sessionRef),
 		skift.WithTTL(opts.ttl))
+	if err != nil {
+		return nil, err
+	}
+	log := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelInfo}))
+	// Before any claim: which backlog this is depends on settings from four
+	// places (sockets.go), one of them a variable skift's own CLI shares.
+	log.Info("claiming from skift", "skift", opts.skiftAt.String())
 
 	envMode, err := claude.ParseEnvMode(opts.envMode)
 	if err != nil {
@@ -543,7 +551,7 @@ func newRunner(cmd *cobra.Command, opts runOptions, project, sessionRef string, 
 		LogDir:            opts.logDir,
 		Redactor:          redactor,
 		SkillOverrides:    overrides,
-		Log:               slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelInfo})),
+		Log:               log,
 		OnActivity:        onActivity,
 		Twin:              twinFor(kind, opts),
 		McpServers:        hostMcpServers(opts.mcpServers),
@@ -1070,8 +1078,12 @@ func forgeProject(project *skiftv1.Project, configured string) (forge.Project, e
 // probeForge and signingContentReader both need, and what a worker-side
 // probe answered through internal/server's WorkerService resolves the same
 // way (workerForgeResolver in serve.go).
-func resolveForgeProject(ctx context.Context, skiftSocket, project, forgeName string) (forge.Forge, string, error) {
-	repo, err := skift.Dial(skiftSocket, project).GetProject(ctx)
+func resolveForgeProject(ctx context.Context, at skiftTarget, project, forgeName string) (forge.Forge, string, error) {
+	client, err := at.dial(project)
+	if err != nil {
+		return nil, "", fmt.Errorf("no repository to probe: %w", err)
+	}
+	repo, err := client.GetProject(ctx)
 	if err != nil {
 		return nil, "", fmt.Errorf("no repository to probe: %w", err)
 	}

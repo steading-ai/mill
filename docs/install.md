@@ -11,7 +11,7 @@ This guide shows how to install mill beside a skift it works from, and ends with
 
 Every release also carries its archives and rpms on its [release page](https://github.com/steading-ai/mill/releases). [How to verify a release](verifying-a-release.md) checks any of them by hand. Linux is the only platform any check covers. The darwin archives and the formula's macOS branches ship, but nothing has verified them yet ([ADR-019](adrs/019-releases.md)).
 
-Whichever you choose, mill needs a skift whose socket it can reach, and a skift principal for the account it runs as. A worker also needs `node` for its sidecar and `git` for its clones. The rpm, the image and the formula bring both.
+Whichever you choose, mill needs a skift it can reach, by socket or by address, and a skift principal for the account it runs as. A worker also needs `node` for its sidecar and `git` for its clones. The rpm, the image and the formula bring both.
 
 ## From the rpm
 
@@ -102,6 +102,25 @@ skift-socket: /run/skift/skift.sock
 forge: github
 workflows-root: <the installed workflows directory>
 ```
+
+A skift on another host, reached over a tailnet, is named by address in place of the socket:
+
+```yaml
+skift-address: http://<hostname>.<tailnet>.ts.net
+```
+
+Use one or the other: [Tools §Configuration](tools.md#configuration) has what happens when both are set. Mill sends no credential over an address, because skift knows a caller by its tailnet node: ask whoever runs that skift to bind this machine's node to the principal mill runs as. `$SKIFT_ADDRESS` and `--skift-address` say the same.
+
+An address is weaker isolation than a socket. Any process on this host that can reach it acts as that principal, sessions included, and mill does not prevent it ([Sandbox §Credentials](sandbox.md#credentials)).
+
+### If you already export `$SKIFT_ADDRESS`
+
+Earlier versions of mill ignored `$SKIFT_ADDRESS`, which skift's own CLI also reads. Mill now reads it, so check any shell or unit that sets it before you upgrade:
+
+- **You also name a socket**, with `skift-socket` in the file or `$SKIFT_SOCKET`. Commands that dial skift (`run`, `work`, `serve --work`, `restart`, `explain`, `doctor` and `mcp`) now refuse until you keep one, or pass `--skift-socket` or `--skift-address`. For `mcp` that means a session's mill tools do not start. A command that already passes `--skift-socket` is unaffected.
+- **You name no socket**, and mill was using the default `/run/skift/skift.sock`. Mill now uses the address. To stay on the socket, pass `--skift-socket /run/skift/skift.sock`.
+
+The log line `claiming from skift` names the one a worker uses, before its first claim.
 
 Usage is priced from `rates.yaml`, read from `/usr/share/mill/rates.yaml`. A Homebrew or mise install has no file there. Copy its entries under `rates:` in the configuration, or a run's cost reads as nothing.
 

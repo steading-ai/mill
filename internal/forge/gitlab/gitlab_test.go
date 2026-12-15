@@ -302,14 +302,16 @@ var _ = Describe("The GitLab forge adapter", Label("unit"), func() {
 			Expect(order).To(Equal([]string{"note", "close"}))
 		})
 
-		It("leaves a merge request that is already merged alone", func(ctx context.Context) {
+		It("leaves a merge request that is already merged alone, with no note", func(ctx context.Context) {
 			api.on(http.MethodGet, escaped+"/merge_requests", http.StatusOK, "merge_requests_squash_merged.json")
+			api.on(http.MethodPost, escaped+"/merge_requests/7/notes", http.StatusCreated, "note_created.json")
 			api.on(http.MethodGet, escaped+"/merge_requests/7", http.StatusOK, "merge_request_squash_merged.json")
 
 			pr, err := client.PR(ctx, branch)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(client.ClosePR(ctx, pr, "")).To(Succeed())
+			Expect(client.ClosePR(ctx, pr, "Superseded: the run was restarted.")).To(Succeed())
 
+			Expect(api.count(http.MethodPost, escaped+"/merge_requests/7/notes")).To(BeZero())
 			Expect(api.count(http.MethodPut, escaped+"/merge_requests/7")).To(BeZero())
 		})
 	})
