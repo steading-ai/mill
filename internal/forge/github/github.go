@@ -746,19 +746,14 @@ func (c *Client) MergeCommit(ctx context.Context, pr forge.PullRequest) (string,
 }
 
 // ClosePR comments on a pull request and closes it without merging. The
-// comment goes first: a pull request that closes with no explanation is
-// the thing a person finds a week later and cannot account for. A pull
-// request already closed or merged is left as it is.
+// state is read first: a pull request already closed or merged is left as it
+// is, with no comment, because a "Closed" note on a merged pull request says
+// something that did not happen. For one that is open the comment goes before
+// the close: a pull request that closes with no explanation is the thing a
+// person finds a week later and cannot account for.
 func (c *Client) ClosePR(ctx context.Context, pr forge.PullRequest, comment string) error {
 	if pr.Number == 0 {
 		return errors.New("github: closing needs a pull request number")
-	}
-	if comment != "" {
-		if err := c.call(ctx, http.MethodPost,
-			c.path("issues", strconv.Itoa(pr.Number), "comments"), nil,
-			map[string]any{"body": comment}, nil); err != nil {
-			return err
-		}
 	}
 	current, err := c.pull(ctx, pr.Number)
 	if err != nil {
@@ -766,6 +761,13 @@ func (c *Client) ClosePR(ctx context.Context, pr forge.PullRequest, comment stri
 	}
 	if current.State != "open" {
 		return nil
+	}
+	if comment != "" {
+		if err := c.call(ctx, http.MethodPost,
+			c.path("issues", strconv.Itoa(pr.Number), "comments"), nil,
+			map[string]any{"body": comment}, nil); err != nil {
+			return err
+		}
 	}
 	return c.call(ctx, http.MethodPatch, c.path("pulls", strconv.Itoa(pr.Number)), nil,
 		map[string]any{"state": "closed"}, nil)

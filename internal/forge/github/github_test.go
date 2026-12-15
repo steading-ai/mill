@@ -461,7 +461,7 @@ var _ = Describe("The GitHub forge adapter", Label("unit"), func() {
 	})
 
 	Describe("closing a pull request the mill is abandoning", func() {
-		It("comments first, then closes, so the close is never unexplained", func(ctx context.Context) {
+		It("reads the state, then comments, then closes, so the close is never unexplained", func(ctx context.Context) {
 			api.on(http.MethodPost, repoAPI+"/issues/7/comments", http.StatusCreated, "comment_created.json")
 			api.on(http.MethodGet, repoAPI+"/pulls/7", http.StatusOK, "pull_opened.json")
 			api.on(http.MethodPatch, repoAPI+"/pulls/7", http.StatusOK, "pull_closed.json")
@@ -472,14 +472,15 @@ var _ = Describe("The GitHub forge adapter", Label("unit"), func() {
 			for _, seen := range api.calls() {
 				order = append(order, seen.Method+" "+strings.TrimPrefix(seen.Path, repoAPI))
 			}
-			Expect(order).To(Equal([]string{"POST /issues/7/comments", "GET /pulls/7", "PATCH /pulls/7"}))
+			Expect(order).To(Equal([]string{"GET /pulls/7", "POST /issues/7/comments", "PATCH /pulls/7"}))
 		})
 
-		It("leaves a pull request that is already merged alone", func(ctx context.Context) {
+		It("leaves a pull request that is already merged alone, with no comment", func(ctx context.Context) {
 			api.on(http.MethodPost, repoAPI+"/issues/7/comments", http.StatusCreated, "comment_created.json")
 			api.on(http.MethodGet, repoAPI+"/pulls/7", http.StatusOK, "pull_merged.json")
 
 			Expect(client.ClosePR(ctx, forge.PullRequest{Number: 7}, "late")).To(Succeed())
+			Expect(api.count(http.MethodPost, repoAPI+"/issues/7/comments")).To(BeZero())
 			Expect(api.count(http.MethodPatch, repoAPI+"/pulls/7")).To(BeZero())
 		})
 	})
