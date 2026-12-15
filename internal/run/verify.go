@@ -9,6 +9,7 @@ import (
 
 	millv1 "github.com/steading-ai/mill/gen/mill/v1"
 	"github.com/steading-ai/mill/internal/evidence"
+	"github.com/steading-ai/mill/internal/forge"
 	"github.com/steading-ai/mill/internal/skift"
 )
 
@@ -25,6 +26,12 @@ func (r *Runner) verify(ctx context.Context, s *state, step *millv1.Step, sr *mi
 	if res.verified != nil {
 		return *res.verified, nil
 	}
+	git := s.workspace.GitRunner()
+	if group, ok := git.(holder); ok {
+		var release func()
+		git, release = group.Hold()
+		defer release()
+	}
 	asked := evidence.Step{
 		Name:          step.GetName(),
 		Definition:    step,
@@ -38,13 +45,19 @@ func (r *Runner) verify(ctx context.Context, s *state, step *millv1.Step, sr *mi
 		Exit:          res.exit,
 		Session:       res.session,
 		StatusHistory: statusHistory(detail, step.GetName()),
-		Git:           s.workspace.GitRunner(),
+		Git:           git,
 		Forge:         s.repo.Forge,
 		Artifacts:     artifacts{client: s.skift, ref: s.node.GetReference()},
 		Gates:         gates{runner: r, state: s},
 		Now:           r.options.Now,
 	}
 	return evidence.Verify(ctx, step.GetEvidence(), asked)
+}
+
+// holder is a runner that can keep one copy of the checkout for a group of
+// calls ([verbs.Verbs.Runner]): the evidence check reads it several times.
+type holder interface {
+	Hold() (forge.Git, func())
 }
 
 // autoApprovedBy is the predicate that closed a gate step without a human,

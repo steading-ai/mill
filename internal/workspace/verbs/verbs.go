@@ -28,6 +28,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -171,7 +172,7 @@ func (h Host) Clone(ctx context.Context, auth forge.GitAuth, origin, ref, checko
 	if _, err := h.run(ctx, filepath.Dir(checkout), env, auth.Env, args...); err != nil {
 		return err
 	}
-	r, err := h.open(ctx, checkout, history)
+	r, err := h.openRepository(ctx, checkout, history, true)
 	if err != nil {
 		return err
 	}
@@ -634,7 +635,70 @@ func (r runner) Run(ctx context.Context, env map[string]string, args ...string) 
 	if err != nil {
 		return "", err
 	}
-	return r.v.Host.Run(ctx, checkout.Dir, env, args...)
+	return r.v.Host.read(ctx, checkout.Dir, needOf(args), env, args...)
+}
+
+// Hold is the runner over one copy of the checkout, made at the first call
+// and kept until release, for a group of calls that only read it: the commit
+// evidence makes about five. Every call sees the checkout as that copy was
+// taken, and no verb runs until release, which must be called.
+func (r runner) Hold() (forge.Git, func()) {
+	held := &heldRunner{v: r.v}
+	return held, held.release
+}
+
+// heldRunner is [runner.Hold]'s.
+type heldRunner struct {
+	v    Verbs
+	mu   sync.Mutex
+	r    *repository
+	need use
+}
+
+func (h *heldRunner) Run(ctx context.Context, env map[string]string, args ...string) (string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	need := needOf(args)
+	if h.r == nil || need > h.need {
+		h.closeLocked()
+		checkout, err := h.v.Checkout()
+		if err != nil {
+			return "", err
+		}
+		if h.r, err = h.v.Host.open(ctx, checkout.Dir, need); err != nil {
+			return "", err
+		}
+		h.need = need
+	}
+	return h.r.run(ctx, env, args...)
+}
+
+func (h *heldRunner) release() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.closeLocked()
+}
+
+func (h *heldRunner) closeLocked() {
+	if h.r != nil {
+		h.r.close()
+		h.r = nil
+	}
+}
+
+// historyOnly are the git commands that read refs and objects and never the
+// index or the work tree, so a call of one needs no copy of the files.
+var historyOnly = map[string]bool{
+	"cat-file": true, "merge-base": true, "rev-parse": true, "rev-list": true, "log": true,
+	"show": true, "for-each-ref": true, "symbolic-ref": true, "branch": true, "ls-tree": true,
+}
+
+// needOf is how much of the checkout a git command reads.
+func needOf(args []string) use {
+	if historyOnly[gitVerb(args)] && !slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, ":") }) {
+		return history
+	}
+	return files
 }
 
 // gitVerbs implements workspace.Git against the checkout.

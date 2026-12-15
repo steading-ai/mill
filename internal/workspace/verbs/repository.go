@@ -55,6 +55,8 @@ type repository struct {
 	tree workspace.Tree
 	lock *os.File
 	env  map[string]string
+	// cloned is a checkout no session has run in yet ([Host.openRepository]).
+	cloned bool
 
 	// taken are the files of the checkout's .git as they were copied in, nil
 	// for one that was not there, and heads its branches.
@@ -109,9 +111,16 @@ var (
 
 // open copies the checkout in. The repository is the caller's alone until it
 // is closed.
-func (h Host) open(ctx context.Context, checkout string, need use) (_ *repository, err error) {
+func (h Host) open(ctx context.Context, checkout string, need use) (*repository, error) {
+	return h.openRepository(ctx, checkout, need, false)
+}
+
+// openRepository is open, for a checkout git has just cloned when cloned is
+// set: no session has run in it, so its packs are git's own and are copied
+// as they are instead of indexed again.
+func (h Host) openRepository(ctx context.Context, checkout string, need use, cloned bool) (_ *repository, err error) {
 	checkout = filepath.Clean(checkout)
-	r := &repository{host: h, checkout: checkout,
+	r := &repository{host: h, checkout: checkout, cloned: cloned,
 		dir: filepath.Join(filepath.Dir(checkout), ".mill-"+filepath.Base(checkout))}
 	defer func() {
 		if err != nil {
@@ -470,26 +479,8 @@ func (r *repository) takeFiles(ctx context.Context) error {
 	}
 	wanted := map[string]fs.FileInfo{}
 	submodules := map[string]bool{}
-	// directory reports whether name is one, and no link to one, all the way
-	// down, and wants it if so.
-	var directory func(name string) bool
-	directory = func(name string) bool {
-		if name == "." {
-			return true
-		}
-		if info, known := wanted[name]; known {
-			return info.IsDir()
-		}
-		if !directory(path.Dir(name)) {
-			return false
-		}
-		info, err := r.theirs.Lstat(name)
-		if err != nil || !info.IsDir() {
-			return false
-		}
-		wanted[name] = info
-		return true
-	}
+	listed := newDirs(r.theirs, wanted)
+	defer listed.close()
 	for name := range strings.SplitSeq(strings.TrimSuffix(out, "\x00"), "\x00") {
 		name = strings.TrimSuffix(name, "/")
 		if name == "" {
@@ -498,10 +489,13 @@ func (r *repository) takeFiles(ctx context.Context) error {
 		if !plainPath(name) {
 			return fmt.Errorf("its index names %q, which is not in it", name)
 		}
-		if !directory(path.Dir(name)) {
+		// A name under anything but a directory, a link above all, is not
+		// one git would list from here.
+		dir, ok := listed.at(path.Dir(name))
+		if !ok {
 			continue
 		}
-		info, err := r.theirs.Lstat(name)
+		info, err := dir.Lstat(path.Base(name))
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
@@ -510,7 +504,7 @@ func (r *repository) takeFiles(ctx context.Context) error {
 		}
 		switch {
 		case info.IsDir():
-			if _, err := r.theirs.Lstat(name + "/.git"); err == nil {
+			if _, err := dir.Lstat(path.Base(name) + "/.git"); err == nil {
 				submodules[name] = true
 			}
 			wanted[name] = info
@@ -545,8 +539,20 @@ func (r *repository) takeFiles(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	listed.close()
+	theirs, ours := newDirs(r.theirs, nil), newDirs(r.tree, nil)
+	defer theirs.close()
+	defer ours.close()
 	for _, name := range slices.Sorted(maps.Keys(wanted)) {
-		if err := r.takeFile(name, wanted[name]); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		from, ok := theirs.at(path.Dir(name))
+		if !ok {
+			continue
+		}
+		into, ok := ours.at(path.Dir(name))
+		if !ok {
+			return fmt.Errorf("%s is not a directory in the copy", path.Dir(name))
+		}
+		if err := takeFile(from, into, path.Base(name), wanted[name]); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 		if submodules[name] {
@@ -558,41 +564,114 @@ func (r *repository) takeFiles(ctx context.Context) error {
 	return nil
 }
 
-func (r *repository) takeFile(name string, info fs.FileInfo) error {
+// takeFile makes name in into what it is in from, both the directory above
+// it.
+func takeFile(from, into workspace.Tree, name string, info fs.FileInfo) error {
 	if info.IsDir() {
-		return r.tree.MkdirAll(name, 0o700)
+		return into.MkdirAll(name, 0o700)
 	}
 	if info.Mode().Type() == fs.ModeSymlink {
-		target, err := r.theirs.Readlink(name)
+		target, err := from.Readlink(name)
 		if err != nil {
 			return err
 		}
-		if current, err := r.tree.Readlink(name); err == nil && current == target {
+		if current, err := into.Readlink(name); err == nil && current == target {
 			return nil
 		}
-		return errors.Join(r.tree.RemoveAll(name), r.tree.Symlink(target, name))
+		return errors.Join(into.RemoveAll(name), into.Symlink(target, name))
 	}
 	const executable = 0o100
-	if current, err := r.tree.Lstat(name); err == nil && current.Size() == info.Size() &&
+	if current, err := into.Lstat(name); err == nil && current.Size() == info.Size() &&
 		current.ModTime().Equal(info.ModTime()) && current.Mode()&executable == info.Mode()&executable {
 		return nil
 	}
-	if err := r.tree.RemoveAll(name); err != nil {
+	if err := into.RemoveAll(name); err != nil {
 		return err
 	}
-	from, err := r.theirs.Open(name)
+	file, err := from.Open(name)
 	if errors.Is(err, fs.ErrPermission) {
 		// Unreadable here as it is there, for git to say so.
-		return r.tree.WriteFile(name, nil, 0)
+		return into.WriteFile(name, nil, 0)
 	}
 	if err != nil {
 		return err
 	}
-	defer func() { _ = from.Close() }()
-	if info, err = from.Stat(); err != nil {
+	defer func() { _ = file.Close() }()
+	if info, err = file.Stat(); err != nil {
 		return err
 	}
-	return copyInto(r.tree, name, from, info, 0o600|info.Mode()&executable)
+	return copyInto(into, name, file, info, 0o600|info.Mode()&executable)
+}
+
+// dirs opens the directories of a tree one at a time, so a file in one costs
+// a call on that directory's descriptor and not an open of each directory
+// above it. Only those above the last one asked for stay open.
+type dirs struct {
+	tree workspace.Tree
+	// open are the directories from the top down to the last one asked for.
+	open []openDir
+	// seen, when not nil, gets each directory as it is opened.
+	seen map[string]fs.FileInfo
+}
+
+type openDir struct {
+	name string
+	tree workspace.Tree
+}
+
+func newDirs(tree workspace.Tree, seen map[string]fs.FileInfo) *dirs {
+	return &dirs{tree: tree, seen: seen}
+}
+
+// at is the directory name, false when it or one above it is anything but a
+// directory: a link most of all, which git does not list files beyond.
+func (d *dirs) at(name string) (workspace.Tree, bool) {
+	if name == "." {
+		return d.tree, true
+	}
+	for len(d.open) > 0 {
+		top := d.open[len(d.open)-1].name
+		if top == name {
+			return d.open[len(d.open)-1].tree, true
+		}
+		if strings.HasPrefix(name, top+"/") {
+			break
+		}
+		_ = d.open[len(d.open)-1].tree.Close()
+		d.open = d.open[:len(d.open)-1]
+	}
+	parent, above := d.tree, "."
+	if len(d.open) > 0 {
+		parent, above = d.open[len(d.open)-1].tree, d.open[len(d.open)-1].name
+	}
+	rest := name
+	if above != "." {
+		rest = strings.TrimPrefix(name, above+"/")
+	}
+	for part := range strings.SplitSeq(rest, "/") {
+		info, err := parent.Lstat(part)
+		if err != nil || !info.IsDir() {
+			return workspace.Tree{}, false
+		}
+		root, err := parent.OpenRoot(part)
+		if err != nil {
+			return workspace.Tree{}, false
+		}
+		above = path.Join(above, part)
+		parent = workspace.Tree{Root: root}
+		d.open = append(d.open, openDir{name: above, tree: parent})
+		if d.seen != nil {
+			d.seen[above] = info
+		}
+	}
+	return parent, true
+}
+
+func (d *dirs) close() {
+	for _, dir := range d.open {
+		_ = dir.tree.Close()
+	}
+	d.open = nil
 }
 
 // copyInto makes a new file of an open one, with its time.

@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -481,6 +482,79 @@ var _ = Describe("A checkout a session works in", Label("unit"), func() {
 		whole()
 		Expect(strings.TrimSpace(runGit(clone, "rev-parse", "refs/remotes/origin/main"))).To(Equal(theirs))
 		runGit(clone, "log", "--oneline", "refs/remotes/origin/main")
+	})
+
+	It("makes a run without indexing again the packs git just cloned, and still indexes a session's", func(ctx context.Context) {
+		runGit(origin, "gc", "--quiet")
+		clone = filepath.Join(GinkgoT().TempDir(), "clone")
+		Expect(v.Host.Clone(ctx, forge.GitAuth{}, origin, "", clone)).To(Succeed())
+		// A file git sees as touched since, so the switch writes the index.
+		later := time.Now().Add(time.Hour)
+		Expect(os.Chtimes(in("README.md"), later, later)).To(Succeed())
+		Expect(v.Host.Switch(ctx, clone, "feature-x")).To(Succeed())
+		indexed := func() bool {
+			return slices.ContainsFunc(spawn.commands, func(command workspace.Command) bool {
+				return contains(command.Args, "index-pack")
+			})
+		}
+		Expect(indexed()).To(BeFalse())
+		By("giving the checkout nothing it has already")
+		packs, err := filepath.Glob(in(".git/objects/pack/*.pack"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(packs).To(HaveLen(1))
+		log, err := v.Git().Log(ctx, workspace.LogRequest{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(log).To(HaveLen(1))
+
+		commitOn(clone, "sessions.txt", "the session's")
+		runGit(clone, "gc", "--quiet")
+		log, err = v.Git().Log(ctx, workspace.LogRequest{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(log).To(HaveLen(2))
+		Expect(indexed()).To(BeTrue())
+	})
+
+	Describe("the reads the evidence check makes", func() {
+		listings := func() int {
+			count := 0
+			for _, command := range spawn.commands {
+				if contains(command.Args, "ls-files") {
+					count++
+				}
+			}
+			return count
+		}
+
+		It("copies no file for a command that reads only history", func(ctx context.Context) {
+			head, err := v.Runner().Run(ctx, nil, "rev-parse", "HEAD")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(strings.TrimSpace(head)).To(Equal(strings.TrimSpace(runGit(clone, "rev-parse", "HEAD"))))
+			_, err = v.Runner().Run(ctx, nil, "merge-base", "--is-ancestor", "HEAD", "feature-x")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(listings()).To(BeZero())
+			write(in("work.txt"), "work\n")
+			status, err := v.Runner().Run(ctx, nil, "status", "--porcelain")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status).To(Equal("?? work.txt\n"))
+			Expect(listings()).To(Equal(1))
+		})
+
+		It("copies the checkout once for a group of them, and lets a verb run after", func(ctx context.Context) {
+			git, release := v.Runner().(interface{ Hold() (forge.Git, func()) }).Hold()
+			head := strings.TrimSpace(runGit(clone, "rev-parse", "HEAD"))
+			for _, args := range [][]string{
+				{"cat-file", "-e", head + "^{commit}"}, {"merge-base", "--is-ancestor", head, "feature-x"},
+				{"status", "--porcelain"}, {"merge-base", "--is-ancestor", head, head}, {"show", "--no-patch", "--format=%an", head},
+			} {
+				_, err := git.Run(ctx, nil, args...)
+				Expect(err).NotTo(HaveOccurred(), "%v", args)
+			}
+			Expect(listings()).To(Equal(1))
+			release()
+			write(in("work.txt"), "work\n")
+			_, err := v.Git().Commit(ctx, workspace.CommitRequest{Message: "worked"})
+			Expect(err).NotTo(HaveOccurred())
+		})
 	})
 
 	Describe("a shallow checkout", func() {

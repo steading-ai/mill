@@ -79,13 +79,35 @@ func (r *repository) takeObjects(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if strings.HasPrefix(name, "pack/") {
+		switch {
+		case strings.HasPrefix(name, "pack/") && r.cloned:
+			err = r.takePack(name)
+		case strings.HasPrefix(name, "pack/"):
 			_, err = r.host.quiet(ctx, r.dir, r.env, file, "index-pack", "--stdin")
-		} else {
+		default:
 			err = r.takeLoose(name, file)
 		}
 		_ = file.Close()
 		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// takePack copies in a pack git has just cloned, with its index: no session
+// has had the chance to write either.
+func (r *repository) takePack(name string) error {
+	if err := r.git.MkdirAll("objects/pack", 0o700); err != nil {
+		return err
+	}
+	stem := strings.TrimSuffix(name, ".pack")
+	for _, kind := range []string{".pack", ".rev", ".idx"} {
+		from := path.Join(".git/objects", stem+kind)
+		if _, err := r.theirs.Lstat(from); kind == ".rev" && errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err := giveFile(r.theirs, from, r.git, path.Join("objects", stem+kind)); err != nil {
 			return err
 		}
 	}
@@ -154,8 +176,11 @@ func (r *repository) giveObjects(ctx context.Context, want []string, index bool,
 	for _, name := range want {
 		revs.WriteString(name + "\n")
 	}
+	// A commit given as had stops the walk, but rev-list only takes the
+	// trees of those at its edge as had too: the index's blobs are in the
+	// trees of what the checkout has, so each is named as had itself.
 	for _, name := range have {
-		revs.WriteString("^" + name + "\n")
+		revs.WriteString("^" + name + "\n^" + name + "^{tree}\n")
 	}
 	args := []string{"rev-list", "--objects", "--missing=allow-any", "--ignore-missing", "--stdin"}
 	if index {
