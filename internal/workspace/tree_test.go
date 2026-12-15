@@ -30,6 +30,28 @@ var _ = Describe("A tree a session can write to", Label("unit"), func() {
 		}
 	})
 
+	It("follows a link that stays inside, its target absolute or not", func() {
+		root, err := filepath.EvalSymlinks(dir)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(os.Symlink(filepath.Join(root, "sub"), filepath.Join(dir, "absolute"))).To(Succeed())
+		Expect(os.Symlink("sub", filepath.Join(dir, "relative"))).To(Succeed())
+		Expect(os.Symlink(filepath.Join(root, "sub", "file"), filepath.Join(dir, "sub", "named"))).To(Succeed())
+		for _, name := range []string{"absolute/file", "relative/file", "sub/named", filepath.Join(root, "absolute", "file")} {
+			tree, name, err := workspace.TreeAt(dir, name)
+			Expect(err).NotTo(HaveOccurred(), name)
+			Expect(tree.ReadFile(name)).To(Equal([]byte("the session's")), name)
+			Expect(tree.ReadDir(filepath.Dir(name))).NotTo(BeEmpty(), name)
+			Expect(tree.WriteFile(name, []byte("the session's"), 0o600)).To(Succeed(), name)
+			_ = tree.Close()
+		}
+		tree, name, err := workspace.TreeAt(dir, "absolute/new/deeper")
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { _ = tree.Close() }()
+		Expect(tree.MkdirAll(filepath.Dir(name), 0o700)).To(Succeed())
+		Expect(tree.WriteFile(name, []byte("new"), 0o600)).To(Succeed())
+		Expect(os.ReadFile(filepath.Join(dir, "sub", "new", "deeper"))).To(Equal([]byte("new")))
+	})
+
 	It("is not led out by a link put there after the path was looked at", func() {
 		tree, name, err := workspace.TreeAt(dir, "sub/file")
 		Expect(err).NotTo(HaveOccurred())

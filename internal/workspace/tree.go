@@ -61,11 +61,19 @@ func TreeAt(dir, name string) (Tree, string, error) {
 	if err != nil {
 		return Tree{}, "", fmt.Errorf("%s: %w", name, err)
 	}
-	if inside, err := filepath.Rel(root, resolved); err != nil || !filepath.IsLocal(inside) {
+	inside, err := filepath.Rel(root, resolved)
+	if err != nil || (inside != "." && !filepath.IsLocal(inside)) {
 		return Tree{}, "", fmt.Errorf("%s: %w", name, ErrOutsideTree)
 	}
+	// The name the links lead to, which the tree can open: it follows no
+	// link with an absolute target, even one that stays inside. A link put
+	// there since is the tree's to refuse.
+	rest, err := filepath.Rel(existing, filepath.Join(root, rel))
+	if err != nil {
+		return Tree{}, "", fmt.Errorf("%s: %w", name, err)
+	}
 	tree, err := OpenTree(root)
-	return tree, rel, err
+	return tree, filepath.Join(inside, rest), err
 }
 
 // ReadIn reads one file of the tree at dir.
