@@ -476,7 +476,9 @@ type fixtureForge struct {
 	// conflict's own catch-up produces, say — uses this rather than checksAt,
 	// which cannot tell one call from the next.
 	checksQueue []forge.Status
-	checks      int
+	// checksErr is the forge refusing to say anything about a head's checks.
+	checksErr error
+	checks    int
 	// headSHA is the pull request's HeadSHA once a commit has landed, kept
 	// in step with the branch by setHead: what a real forge's own index
 	// would do on its own once a push reached it, and what this fixture has
@@ -602,6 +604,9 @@ func (f *fixtureForge) Checks(context.Context, string) (forge.Status, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.checks++
+	if f.checksErr != nil {
+		return "", f.checksErr
+	}
 	if len(f.checksQueue) > 0 {
 		status := f.checksQueue[0]
 		f.checksQueue = f.checksQueue[1:]

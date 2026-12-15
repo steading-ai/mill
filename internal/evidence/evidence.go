@@ -302,6 +302,14 @@ func Malformed(err error) bool {
 	return errors.As(err, &refused) && refused.Malformed
 }
 
+// ChecksUnread reports whether an error is `status` evidence refused because
+// the forge's checks could not be read, rather than because one is red.
+func ChecksUnread(err error) bool {
+	var refused *NotVerifiedError
+	return errors.As(err, &refused) &&
+		refused.Kind == millv1.EvidenceKind_EVIDENCE_KIND_STATUS && refused.Err != nil
+}
+
 // commitSHA is a git object name: forty hex digits under SHA-1, sixty-four
 // under SHA-256. A claim that is not one is refused before git is asked, so
 // that nothing shaped like an option ever reaches an argument list.
@@ -696,7 +704,7 @@ func verifyStatus(ctx context.Context, step Step) (Evidence, error) {
 	}
 	status, err := step.Forge.Checks(ctx, sha)
 	if err != nil {
-		return refuse(fmt.Sprintf("the forge could not be asked about %s", sha), err)
+		return refuse(fmt.Sprintf("the forge could not be asked about %s: %s", sha, err), err)
 	}
 	switch status {
 	case forge.Success:

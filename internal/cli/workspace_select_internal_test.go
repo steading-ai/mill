@@ -98,6 +98,35 @@ var _ = Describe("Choosing the workspace backend", Label("unit"), func() {
 		Expect(ws.Handle().Root).To(HavePrefix(opts.workspaceDir))
 	})
 
+	It("tells the worker's stderr when a local run has no scope to reap its steps with", func(ctx context.Context) {
+		bin := GinkgoT().TempDir()
+		Expect(os.WriteFile(filepath.Join(bin, "systemd-run"), []byte("#!/bin/sh\necho 'no bus here' >&2\nexit 1\n"), 0o700)).To(Succeed()) //nolint:gosec // an executable stub
+		GinkgoT().Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		stderr, err := os.Create(filepath.Join(GinkgoT().TempDir(), "stderr"))
+		Expect(err).NotTo(HaveOccurred())
+		workerStderr := os.Stderr
+		os.Stderr = stderr
+		DeferCleanup(func() {
+			os.Stderr = workerStderr
+			_ = stderr.Close()
+		})
+
+		origin := seedOrigin()
+		ws, err := workspacesFor(workspace.KindLocal, opts, redact.New())(ctx, workspace.Spec{
+			RunID: "01SPECRUN0000000000000000C", NodeRef: "millspec#1", Origin: origin, Ref: "main",
+		}, run.Repository{Origin: origin})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func(ctx context.Context) { Expect(ws.Destroy(ctx)).To(Succeed()) })
+		boundary, ok := ws.(workspace.StepBoundary)
+		Expect(ok).To(BeTrue())
+		Expect(boundary.BeginStep(ctx, 1)).To(Succeed())
+
+		said, err := os.ReadFile(stderr.Name())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(said)).To(ContainSubstring("01SPECRUN0000000000000000C"))
+		Expect(string(said)).To(ContainSubstring("no bus here"))
+	})
+
 	// The first half of the scenario the run refusal below completes: with
 	// `workspace: machine` the function the loop is handed is the machine
 	// backend, over the real host: with no sandbox root to write a run

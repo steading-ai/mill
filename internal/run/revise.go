@@ -115,8 +115,10 @@ func (r *Runner) failStep(ctx context.Context, s *state, step *millv1.Step, sr *
 
 	// Malformed output never revises, whatever the step says: nothing was
 	// judged, so no other step's work is implicated (docs/domain-model.md
-	// §Verdict). The run parks when the step's retries are spent.
-	if revising && !evidence.Malformed(cause) && attempts == retries+1 {
+	// §Verdict). Neither do checks the forge would not let the mill read:
+	// that is a person's to fix (§Gate). The run parks when the step's
+	// retries are spent.
+	if revising && !evidence.Malformed(cause) && !evidence.ChecksUnread(cause) && attempts == retries+1 {
 		return r.revise(ctx, s, step, sr, target, findings)
 	}
 	return outcome{}, r.park(ctx, s, step, sr, detail, cause)
