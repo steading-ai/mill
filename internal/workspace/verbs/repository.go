@@ -57,6 +57,8 @@ type repository struct {
 	env  map[string]string
 	// cloned is a checkout no session has run in yet ([Host.openRepository]).
 	cloned bool
+	// need is how much of the checkout was copied in.
+	need use
 
 	// taken are the files of the checkout's .git as they were copied in, nil
 	// for one that was not there, and heads its branches.
@@ -120,7 +122,7 @@ func (h Host) open(ctx context.Context, checkout string, need use) (*repository,
 // as they are instead of indexed again.
 func (h Host) openRepository(ctx context.Context, checkout string, need use, cloned bool) (_ *repository, err error) {
 	checkout = filepath.Clean(checkout)
-	r := &repository{host: h, checkout: checkout, cloned: cloned,
+	r := &repository{host: h, checkout: checkout, cloned: cloned, need: need,
 		dir: filepath.Join(filepath.Dir(checkout), ".mill-"+filepath.Base(checkout))}
 	defer func() {
 		if err != nil {
@@ -803,7 +805,11 @@ func (r *repository) giveBack(ctx context.Context) (err error) {
 	if !maps.Equal(heads, r.heads) {
 		return errMoved
 	}
-	for _, name := range append([]string{"index"}, stateGiven...) {
+	compared := stateGiven
+	if r.need != history {
+		compared = append([]string{"index"}, compared...)
+	}
+	for _, name := range compared {
 		if content, err := readIn(r.theirs, ".git/"+name); err != nil {
 			return err
 		} else if !bytes.Equal(content, r.taken[name]) {
@@ -831,12 +837,15 @@ func (r *repository) giveBack(ctx context.Context) (err error) {
 			state[name] = content
 		}
 	}
-	index, err := readIn(r.git, "index")
-	if err != nil {
-		return err
-	}
-	if bytes.Equal(index, r.taken["index"]) {
-		index = nil
+	// Without the files copied in, the index here is an earlier verb's.
+	var index []byte
+	if r.need != history {
+		if index, err = readIn(r.git, "index"); err != nil {
+			return err
+		}
+		if bytes.Equal(index, r.taken["index"]) {
+			index = nil
+		}
 	}
 
 	// What the checkout is to have, and what it says it has.
@@ -859,8 +868,10 @@ func (r *repository) giveBack(ctx context.Context) (err error) {
 	if err := r.giveShallow(); err != nil {
 		return err
 	}
-	if err := r.giveFiles(); err != nil {
-		return err
+	if r.need == changes {
+		if err := r.giveFiles(); err != nil {
+			return err
+		}
 	}
 	if err := r.giveRefs(refs); err != nil {
 		return err

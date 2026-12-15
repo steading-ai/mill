@@ -143,13 +143,24 @@ func (h Host) read(ctx context.Context, dir string, need use, extra map[string]s
 }
 
 // Switch puts the checkout at dir on branch, made or moved to where it is.
+// That is `git checkout -B branch`, which changes no file and no entry of the
+// index, so it is done with refs alone and the work tree is not copied.
 func (h Host) Switch(ctx context.Context, dir, branch string) error {
-	r, err := h.open(ctx, dir, changes)
+	r, err := h.open(ctx, dir, history)
 	if err != nil {
 		return err
 	}
 	defer r.close()
-	if _, err := r.run(ctx, nil, "checkout", "-B", branch); err != nil {
+	ref := "refs/heads/" + branch
+	if _, err := r.run(ctx, nil, "check-ref-format", ref); err != nil {
+		return err
+	}
+	if head, err := runTrim(ctx, r, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err == nil {
+		if _, err := r.run(ctx, nil, "update-ref", "-m", "branch: Reset to HEAD", ref, head); err != nil {
+			return err
+		}
+	}
+	if _, err := r.run(ctx, nil, "symbolic-ref", "-m", "checkout: moving to "+branch, "HEAD", ref); err != nil {
 		return err
 	}
 	return r.giveBack(ctx)

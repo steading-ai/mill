@@ -484,13 +484,28 @@ var _ = Describe("A checkout a session works in", Label("unit"), func() {
 		runGit(clone, "log", "--oneline", "refs/remotes/origin/main")
 	})
 
+	It("switches a resumed checkout to the run's branch and keeps what the session left", func(ctx context.Context) {
+		runGit(clone, "checkout", "--quiet", "main")
+		write(in("README.md"), "unfinished\n")
+		write(in("staged.txt"), "staged\n")
+		runGit(clone, "add", "staged.txt")
+		before := runGit(clone, "status", "--porcelain")
+		Expect(v.Host.Switch(ctx, clone, "feature-x")).To(Succeed())
+		Expect(runGit(clone, "symbolic-ref", "HEAD")).To(Equal("refs/heads/feature-x\n"))
+		Expect(runGit(clone, "rev-parse", "feature-x")).To(Equal(runGit(clone, "rev-parse", "main")))
+		Expect(runGit(clone, "status", "--porcelain")).To(Equal(before))
+		Expect(runGit(clone, "reflog", "-1", "--format=%gs", "HEAD")).To(ContainSubstring("feature-x"))
+	})
+
 	It("makes a run without indexing again the packs git just cloned, and still indexes a session's", func(ctx context.Context) {
+		for index := range 40 {
+			write(filepath.Join(origin, fmt.Sprintf("many/%d.txt", index)), fmt.Sprintf("many %d\n", index))
+		}
+		runGit(origin, "add", "many")
+		runGit(origin, "commit", "--quiet", "--no-gpg-sign", "--message", "many")
 		runGit(origin, "gc", "--quiet")
 		clone = filepath.Join(GinkgoT().TempDir(), "clone")
 		Expect(v.Host.Clone(ctx, forge.GitAuth{}, origin, "", clone)).To(Succeed())
-		// A file git sees as touched since, so the switch writes the index.
-		later := time.Now().Add(time.Hour)
-		Expect(os.Chtimes(in("README.md"), later, later)).To(Succeed())
 		Expect(v.Host.Switch(ctx, clone, "feature-x")).To(Succeed())
 		indexed := func() bool {
 			return slices.ContainsFunc(spawn.commands, func(command workspace.Command) bool {
@@ -498,19 +513,42 @@ var _ = Describe("A checkout a session works in", Label("unit"), func() {
 			})
 		}
 		Expect(indexed()).To(BeFalse())
-		By("giving the checkout nothing it has already")
-		packs, err := filepath.Glob(in(".git/objects/pack/*.pack"))
-		Expect(err).NotTo(HaveOccurred())
-		Expect(packs).To(HaveLen(1))
+		Expect(spawn.commands).NotTo(ContainElement(HaveField("Args", ContainElement("ls-files"))))
+		Expect(runGit(clone, "symbolic-ref", "HEAD")).To(Equal("refs/heads/feature-x\n"))
 		log, err := v.Git().Log(ctx, workspace.LogRequest{})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(log).To(HaveLen(1))
+		Expect(log).To(HaveLen(2))
 
+		By("giving the checkout nothing it has already, when a catch-up stages a merge")
+		inPack := func() int {
+			GinkgoHelper()
+			for line := range strings.Lines(runGit(clone, "count-objects", "-v")) {
+				if count, found := strings.CutPrefix(line, "in-pack: "); found {
+					var n int
+					_, err := fmt.Sscan(count, &n)
+					Expect(err).NotTo(HaveOccurred())
+					return n
+				}
+			}
+			return 0
+		}
+		write(in("README.md"), "ours\n")
+		_, err = v.Git().Commit(ctx, workspace.CommitRequest{Message: "ours"})
+		Expect(err).NotTo(HaveOccurred())
+		commitOn(origin, "README.md", "theirs\n")
+		before := inPack()
+		caught, err := v.CatchUp(ctx, workspace.CatchUpRequest{Target: "main"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(caught.Overlap).To(ConsistOf("README.md"))
+		Expect(inPack() - before).To(BeNumerically("<", 10))
+		runGit(clone, "merge", "--abort")
+
+		By("indexing a pack the session made")
 		commitOn(clone, "sessions.txt", "the session's")
 		runGit(clone, "gc", "--quiet")
 		log, err = v.Git().Log(ctx, workspace.LogRequest{})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(log).To(HaveLen(2))
+		Expect(log).To(HaveLen(4))
 		Expect(indexed()).To(BeTrue())
 	})
 

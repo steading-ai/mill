@@ -176,11 +176,8 @@ func (r *repository) giveObjects(ctx context.Context, want []string, index bool,
 	for _, name := range want {
 		revs.WriteString(name + "\n")
 	}
-	// A commit given as had stops the walk, but rev-list only takes the
-	// trees of those at its edge as had too: the index's blobs are in the
-	// trees of what the checkout has, so each is named as had itself.
 	for _, name := range have {
-		revs.WriteString("^" + name + "\n^" + name + "^{tree}\n")
+		revs.WriteString("^" + name + "\n")
 	}
 	args := []string{"rev-list", "--objects", "--missing=allow-any", "--ignore-missing", "--stdin"}
 	if index {
