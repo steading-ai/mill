@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -111,15 +112,10 @@ var _ workspace.Sink = (*SinkVar)(nil)
 // (gitVerbs, forgeVerbs, runner) made the call.
 var verbIDs atomic.Int64
 
-// gitHardening are the -c options every host git invocation carries so the
-// session's checkout cannot turn a verb into code execution on the host. git
-// honors a repo's own config whatever GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM
-// say — those scope only the global and system files — and the session writes
-// the checkout, so core.fsmonitor and core.hooksPath there would name
-// programs git runs as the mill, and submodule traversal would read a nested
-// checkout's config the same way. A command-line -c outranks repo-local
-// config, so these win. The verbs run on the host (docs/sandbox.md §Verbs);
-// nothing the session wrote may steer git there.
+// gitHardening are the -c options every host git invocation carries. The
+// checkout's own config is out of reach already ([Host.repository]); these
+// keep git out of a submodule, a repository with a config of its own that the
+// session writes too.
 var gitHardening = []string{
 	"-c", "core.fsmonitor=false",
 	"-c", "core.hooksPath=/dev/null",
@@ -128,7 +124,9 @@ var gitHardening = []string{
 	"-c", "push.recurseSubmodules=no",
 }
 
-// Run runs one git command against dir and returns its standard output.
+// Run runs one git command against the checkout at dir and returns its
+// standard output. None of the checkout's own configuration is read
+// ([Host.repository]).
 //
 // The directory travels as `-C dir` in argv, so a record of the invocation
 // says where it ran, and as the process's working directory, so anything
@@ -142,11 +140,41 @@ var gitHardening = []string{
 // appears in neither the remote URL nor argv (docs/architecture.md
 // §"Identity and credentials"); every value in extra is registered with the
 // redactor first, so a failure that quotes git's stderr cannot quote it.
-func (h Host) Run(ctx context.Context, dir string, extra map[string]string, args ...string) (out string, err error) {
-	binary := h.Git
-	if binary == "" {
-		binary = "git"
+func (h Host) Run(ctx context.Context, dir string, extra map[string]string, args ...string) (string, error) {
+	repo, remove, err := h.repository(ctx, dir)
+	if err != nil {
+		return "", err
 	}
+	defer remove()
+	return h.run(ctx, dir, repo, extra, args...)
+}
+
+// Clone clones origin into checkout, at ref when one is named, with auth for
+// the forge. It is the one git command that runs outside a checkout, from the
+// directory above it: no session has written anything yet.
+func (h Host) Clone(ctx context.Context, auth forge.GitAuth, origin, ref, checkout string) error {
+	args := append(append([]string{}, auth.Args...), "clone", "--quiet")
+	if ref != "" {
+		args = append(args, "--branch", ref)
+	}
+	args = append(args, origin, checkout)
+	// The format [Host.repository] describes to git, whatever git's default is.
+	repo := map[string]string{"GIT_DEFAULT_REF_FORMAT": "files"}
+	_, err := h.run(ctx, filepath.Dir(checkout), repo, auth.Env, args...)
+	return err
+}
+
+// binary is the git to spawn.
+func (h Host) binary() string {
+	if h.Git == "" {
+		return "git"
+	}
+	return h.Git
+}
+
+// run spawns git in dir, with repo saying which repository it is in.
+func (h Host) run(ctx context.Context, dir string, repo, extra map[string]string, args ...string) (out string, err error) {
+	binary := h.binary()
 	subcommand := gitVerb(args)
 	verb := "git." + subcommand
 	// verbID identifies this call among any others running concurrently
@@ -171,6 +199,7 @@ func (h Host) Run(ctx context.Context, dir string, extra map[string]string, args
 		"GIT_ASKPASS":         "true",
 		"LC_ALL":              "C",
 	}
+	maps.Copy(env, repo)
 	for name, value := range extra {
 		env[name] = value
 		if h.Redactor != nil {
@@ -357,7 +386,11 @@ func (v Verbs) CatchUp(ctx context.Context, request workspace.CatchUpRequest) (w
 		return workspace.CatchUpResult{}, errors.New("workspace: the checkout is on no branch to catch up")
 	}
 
-	auth, err := v.OriginAuth(ctx, v.Remote())
+	remote := v.Remote()
+	if remote == "" {
+		return workspace.CatchUpResult{}, errors.New("workspace: the forge names no repository to catch up with")
+	}
+	auth, err := v.OriginAuth(ctx, remote)
 	if err != nil {
 		return workspace.CatchUpResult{}, err
 	}
@@ -365,7 +398,12 @@ func (v Verbs) CatchUp(ctx context.Context, request workspace.CatchUpRequest) (w
 	if fetchRef == "" {
 		fetchRef = "HEAD"
 	}
-	fetch := append(append([]string{}, auth.Args...), "fetch", "origin", fetchRef)
+	// The forge's repository and not the checkout's origin, which is the
+	// session's to rewrite.
+	fetch := append(append([]string{}, auth.Args...),
+		"-c", "remote.origin.url="+remote,
+		"-c", "remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*",
+		"fetch", "origin", fetchRef)
 	if _, err := v.Host.Run(ctx, checkout.Dir, auth.Env, fetch...); err != nil {
 		return workspace.CatchUpResult{}, err
 	}

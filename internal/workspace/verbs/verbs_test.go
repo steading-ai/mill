@@ -255,16 +255,19 @@ func cloneOf(origin, branch string) string {
 // CatchUp's self-merge uses to land back on origin; every other verb is
 // merge's own and unreached from here.
 type catchUpForge struct {
+	origin string
 	mu     sync.Mutex
 	pushed []string
 }
+
+func (f *catchUpForge) Repo() forge.Repo { return forge.Repo{CloneURL: f.origin} }
 
 func (f *catchUpForge) Authenticate(context.Context) (forge.GitAuth, error) {
 	return forge.GitAuth{}, nil
 }
 
 func (f *catchUpForge) Push(ctx context.Context, request forge.PushRequest) (string, error) {
-	if _, err := request.Git.Run(ctx, nil, "push", "origin", request.Branch); err != nil {
+	if _, err := request.Git.Run(ctx, nil, "push", f.origin, request.Branch); err != nil {
 		return "", err
 	}
 	out, err := request.Git.Run(ctx, nil, "rev-parse", "HEAD")
@@ -331,7 +334,7 @@ var _ = Describe("Catching up with a target branch", Label("unit"), func() {
 		origin = repository()
 		clone = cloneOf(origin, "feature-x")
 		host = verbs.Host{Execer: &recorder{}, Redactor: redact.New()}
-		f = &catchUpForge{}
+		f = &catchUpForge{origin: origin}
 	})
 
 	verbsOf := func() verbs.Verbs {
@@ -350,14 +353,22 @@ var _ = Describe("Catching up with a target branch", Label("unit"), func() {
 
 	It("merges and pushes itself when the two sides touched no file in common", func(ctx context.Context) {
 		Expect(os.WriteFile(filepath.Join(clone, "mine.txt"), []byte("mine\n"), 0o600)).To(Succeed())
-		runGit(clone, "add", "mine.txt")
-		runGit(clone, "commit", "--quiet", "--no-gpg-sign", "--message", "mine")
+		// The identity is the signer's: the checkout's own config, where this
+		// clone has one, is not read.
+		key, err := signing.Generate(ctx, workspace.Spawner{Floor: []string{"PATH=" + os.Getenv("PATH")}},
+			GinkgoT().TempDir(), "mill", "mill@example.test")
+		Expect(err).NotTo(HaveOccurred())
+		signed := verbs.Verbs{Host: host, Forge: f, Checkout: func() (verbs.Checkout, error) {
+			return verbs.Checkout{Dir: clone, Branch: "feature-x", Signer: key}, nil
+		}}
+		_, err = signed.Git().Commit(ctx, workspace.CommitRequest{Message: "mine"})
+		Expect(err).NotTo(HaveOccurred())
 
 		Expect(os.WriteFile(filepath.Join(origin, "theirs.txt"), []byte("theirs\n"), 0o600)).To(Succeed())
 		runGit(origin, "add", "theirs.txt")
 		runGit(origin, "commit", "--quiet", "--no-gpg-sign", "--message", "theirs")
 
-		result, err := verbsOf().CatchUp(ctx, workspace.CatchUpRequest{Target: "main"})
+		result, err := signed.CatchUp(ctx, workspace.CatchUpRequest{Target: "main"})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.UpToDate).To(BeFalse())
 		Expect(result.Merged).To(BeTrue())

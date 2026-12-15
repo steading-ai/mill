@@ -240,14 +240,7 @@ func (w *Workspace) Create(ctx context.Context, spec workspace.Spec) (*workspace
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	clone := make([]string, 0, len(auth.Args)+5)
-	clone = append(clone, auth.Args...)
-	clone = append(clone, "clone", "--quiet")
-	if spec.Ref != "" {
-		clone = append(clone, "--branch", spec.Ref)
-	}
-	clone = append(clone, origin, filepath.Join(dir, checkoutDir))
-	if _, err := w.verbs.Host.Run(ctx, w.options.Root, auth.Env, clone...); err != nil {
+	if err := w.verbs.Host.Clone(ctx, auth, origin, spec.Ref, filepath.Join(dir, checkoutDir)); err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}

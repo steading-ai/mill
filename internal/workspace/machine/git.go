@@ -2,7 +2,6 @@ package machine
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 
 	"github.com/steading-ai/mill/internal/workspace/verbs"
@@ -17,15 +16,7 @@ func (w *Workspace) clone(ctx context.Context, origin, ref, checkout string) err
 	if err != nil {
 		return err
 	}
-	args := make([]string, 0, len(auth.Args)+5)
-	args = append(args, auth.Args...)
-	args = append(args, "clone", "--quiet")
-	if ref != "" {
-		args = append(args, "--branch", ref)
-	}
-	args = append(args, origin, checkout)
-	_, err = w.verbs.Host.Run(ctx, filepath.Dir(checkout), auth.Env, args...)
-	return err
+	return w.verbs.Host.Clone(ctx, auth, origin, ref, checkout)
 }
 
 // repoPath is a repository's path on its forge as an origin or a grant

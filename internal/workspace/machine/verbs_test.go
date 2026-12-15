@@ -206,6 +206,19 @@ var _ = Describe("The machine workspace's git and forge verbs", Label("unit"), f
 		Expect(f.host.CallsTo(driver.StartUnit)).To(HaveLen(1))
 	})
 
+	It("pushes to the forge whatever the checkout's git configuration says", func(ctx context.Context) {
+		elsewhere := filepath.Join(GinkgoT().TempDir(), "elsewhere.git")
+		git(GinkgoT().TempDir(), "clone", "--quiet", "--bare", bare, elsewhere)
+		git(checkout, "config", "url."+elsewhere+".insteadOf", bare)
+		Expect(os.WriteFile(filepath.Join(checkout, "NOTES.md"), []byte("worked\n"), 0o600)).To(Succeed())
+		committed, err := ws.Git().Commit(ctx, workspace.CommitRequest{Message: "mill#81: worked"})
+		Expect(err).NotTo(HaveOccurred())
+
+		_, err = ws.Forge().Push(ctx, workspace.PushRequest{})
+		Expect(err).NotTo(HaveOccurred())
+		git(bare, "merge-base", "--is-ancestor", committed.SHA, "refs/heads/"+branch)
+	})
+
 	It("signs the commit with the mill's key on the host, under the identity the machine's environment names", func(ctx context.Context) {
 		Expect(os.WriteFile(filepath.Join(checkout, "NOTES.md"), []byte("worked\n"), 0o600)).To(Succeed())
 		committed, err := ws.Git().Commit(ctx, workspace.CommitRequest{Message: "mill#81: signed"})
