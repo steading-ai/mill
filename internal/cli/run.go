@@ -255,6 +255,7 @@ type runOptions struct {
 	retentionProjects map[string]string
 	ttl               time.Duration
 	interval          time.Duration
+	grace             time.Duration
 	dryRun            bool
 	noAsk             bool
 }
@@ -282,7 +283,18 @@ tier, and that assessment is the selection's evidence.
 --dry-run claims nothing and executes nothing. It prints the workflow that
 would be selected, its steps in order, and the evidence each one closes on —
 or, when the run would assess, the workflows the assessment could choose
-between.`,
+between.
+
+SIGTERM, SIGINT or SIGHUP asks the run to stop, as it asks "mill work": the
+step in flight finishes, the lease is released, and the command exits zero
+with the run resumable at its next step. Zero says the run stopped cleanly,
+not that the node is done. A gate's question is withdrawn and the gate left
+open. A second signal, or --grace elapsing, kills the step in flight,
+releases the lease, and exits non-zero; the step is run again on resume. A
+third signal exits without waiting for that release. After one that did not
+land, because skift was not answering or because of a third signal or a
+SIGKILL, the lease holds the node until its TTL; SIGKILL may also leave the
+step's processes running.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := checkSkillOverrides(opts.skillOverride); err != nil {
@@ -312,6 +324,7 @@ between.`,
 	f.StringVar(&opts.envMode, "env-mode", string(claude.DefaultEnvMode), envModeUsage)
 	f.DurationVar(&opts.ttl, "ttl", run.DefaultTTL, "lease TTL to ask skift for")
 	f.DurationVar(&opts.interval, "heartbeat", 0, "how often to renew the lease (default: a third of the TTL)")
+	f.DurationVar(&opts.grace, "grace", run.DefaultStopGrace, "how long a stopping run gives its step before killing it, as a second signal does")
 	f.BoolVar(&opts.dryRun, "dry-run", false, "print the workflow and its steps; claim nothing and execute nothing")
 	f.StringVar(&opts.identity, "identity", "", "address the mill commits under, and the principal of its allowed_signers line (default: mill@<host>)")
 	f.StringVar(&opts.name, "name", defaultForgeUser, "name on the mill's commits")
@@ -448,7 +461,9 @@ func execute(cmd *cobra.Command, opts runOptions, nodeRef string) error {
 	if err != nil {
 		return err
 	}
-	return runner.Execute(cmd.Context(), nodeRef)
+	signals, stop := stopSignals()
+	defer stop()
+	return supervise(cmd.Context(), run.NewSingle(runner, nodeRef), opts.grace, cleanupWindow, signals)
 }
 
 // newRunner assembles the run loop for one project. It is shared by `run`

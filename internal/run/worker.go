@@ -65,10 +65,11 @@ const (
 	upstreamProbeInterval = 30 * time.Second
 )
 
-// ErrKilled ends the worker when it was stopped a second time inside the
-// grace window: the sessions in flight were killed rather than let stop, so
-// the process exits non-zero even though the operator asked for it.
-var ErrKilled = errors.New("work: killed; sessions were stopped mid-step")
+// ErrKilled ends the worker, or a [Single], when it was stopped a second
+// time inside the grace window: the steps in flight were killed rather than
+// let stop, so the process exits non-zero even though the operator asked for
+// it.
+var ErrKilled = errors.New("killed; what was running was stopped mid-step")
 
 // Startup is what a worker does to its host before it claims anything, in
 // this order: reconcile, then evict (docs/sandbox.md §Reconciliation,
@@ -468,6 +469,8 @@ func (w *Worker) releaseIfDraining(ctx context.Context, runner *Runner, claimed 
 	if !w.isDraining() {
 		return false
 	}
+	ctx, cancel := stopping(ctx)
+	defer cancel()
 	if err := runner.options.Skift.Release(ctx, claimed.Lease.GetId(),
 		skiftv1.ReleaseReason_RELEASE_REASON_PREEMPTED, "drain"); err != nil {
 		w.options.Log.Warn("releasing a claim that landed as the worker began draining",

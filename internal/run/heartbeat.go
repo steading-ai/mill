@@ -153,6 +153,8 @@ func (r *Runner) reclaim(ctx context.Context, s *state) error {
 // with a fenced error, which is exactly the outcome wanted — that worker's
 // row is left untouched (Invariant 9).
 func (r *Runner) reclaimFailedStep(ctx context.Context, s *state) error {
+	ctx, cancel := stopping(ctx)
+	defer cancel()
 	tolerateFenced := func(err error) error {
 		if err != nil && !isFenced(err) {
 			return err

@@ -2,7 +2,10 @@ package cli_test
 
 import (
 	"bytes"
+	"context"
+	"io"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -50,4 +53,31 @@ var _ = Describe("Answering a gate at the terminal", Label("unit"), func() {
 		// A gate nobody answered is not a gate that was approved.
 		Entry("end of input denies", "", false),
 	)
+})
+
+var _ = Describe("Withdrawing a gate's question", Label("unit"), func() {
+	It("stops waiting for the person, and is not their answer", func() {
+		typed, _ := io.Pipe()
+		ctx, withdraw := context.WithCancel(context.Background())
+		answered := make(chan error, 1)
+		go func() {
+			_, err := cli.NewTerminalAnswerer(typed, io.Discard).Answer(ctx, ask)
+			answered <- err
+		}()
+		Consistently(answered, 200*time.Millisecond).ShouldNot(Receive())
+
+		withdraw()
+
+		Eventually(answered, time.Minute).Should(Receive(MatchError(context.Canceled)))
+	})
+
+	It("is not a denial when the terminal closes just ahead of the SIGHUP that says so", func() {
+		ctx, withdraw := context.WithCancel(context.Background())
+		defer withdraw()
+		time.AfterFunc(100*time.Millisecond, withdraw)
+
+		_, err := cli.NewTerminalAnswerer(strings.NewReader(""), io.Discard).Answer(ctx, ask)
+
+		Expect(err).To(MatchError(context.Canceled))
+	})
 })

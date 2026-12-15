@@ -189,6 +189,25 @@ var _ = Describe("Exit-code semantics", Label("unit"), func() {
 		Expect(result.Reason).To(Equal("the command never ran"))
 	})
 
+	It("ends with its context when a process that left the group still holds its output", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		// perl is how a process leaves its group on both systems the specs
+		// run on.
+		started := time.Now()
+		result, err := check.Run(ctx, tree, check.Request{
+			Name:  "daemon",
+			Check: &millv1.Check{Command: []string{"sh", "-c", "perl -e 'setpgrp; exec qw(sleep 30)' & echo started; wait"}, Stdout: millv1.StdoutShape_STDOUT_SHAPE_TEXT},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(time.Since(started)).To(BeNumerically("<", 15*time.Second), "nothing waits for the process that left")
+
+		Expect(result.Passed).To(BeFalse())
+		Expect(result.Exit.GetReason()).To(Equal(harnessv1.ExitReason_EXIT_REASON_TIMEOUT))
+		Expect(result.Stdout).To(Equal("started\n"), "what was written before the end is kept")
+	})
+
 	It("kills the command when its context ends, and records the budget as the reason", func() {
 		dir := script(GinkgoT().TempDir(), "scripts/slow", "#!/bin/sh\necho warming up\nsleep 30\n")
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)

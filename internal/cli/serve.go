@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"connectrpc.com/connect"
@@ -137,7 +136,7 @@ func runServe(cmd *cobra.Command, opts serveOptions) error {
 		return fmt.Errorf("mill serve: %w", err)
 	}
 
-	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
+	ctx, stop := signal.NotifyContext(cmd.Context(), askingToStop()...)
 	defer stop()
 
 	// Migrations run before anything listens: the schema the handlers were
@@ -275,7 +274,7 @@ func runServe(cmd *cobra.Command, opts serveOptions) error {
 			"projects", opts.worker.projects, "labels", opts.worker.labels, "concurrency", opts.worker.concurrency)
 		signals, stopSignalling := stopSignals()
 		defer stopSignalling()
-		go func() { worked <- supervise(cmd.Context(), worker, opts.worker.grace, signals) }()
+		go func() { worked <- supervise(cmd.Context(), worker, opts.worker.grace, cleanupWindow, signals) }()
 	} else {
 		worked <- nil
 	}

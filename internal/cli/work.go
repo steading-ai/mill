@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -57,7 +58,8 @@ flight finishes its current attempt and stops at its next step boundary,
 its lease released as a preemption with detail "drain", resumable there
 with no attempt aborted. A second SIGTERM inside the grace window kills
 whatever is still in flight, releases with detail "shutdown", and exits
-non-zero.`,
+non-zero. A third exits at once, whatever is left to release. SIGINT and
+SIGHUP are the same request.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runWork(cmd, opts)
@@ -211,18 +213,33 @@ func runWork(cmd *cobra.Command, opts *workOptions) error {
 	log.Info("mill work starting", "projects", opts.projects, "labels", opts.labels, "concurrency", opts.concurrency)
 	signals, stop := stopSignals()
 	defer stop()
-	return supervise(cmd.Context(), worker, opts.grace, signals)
+	return supervise(cmd.Context(), worker, opts.grace, cleanupWindow, signals)
 }
 
 // stopSignals is the process's stop signals as a channel. It is a channel
 // rather than a [signal.NotifyContext] because the supervisor's whole job is
-// telling the first from the second, and a context can only be cancelled
-// once. The buffer holds both, so neither is dropped while the first is
-// being acted on.
+// telling one from the next, and a context can only be cancelled once. The
+// buffer holds all three it acts on, so none is dropped while an earlier one
+// is being acted on.
+//
+// SIGPIPE is taken and dropped: Ctrl-C ends the `tee` of `mill run | tee`
+// too, and the next line printed would otherwise end mill mid-stop.
 func stopSignals() (<-chan os.Signal, func()) {
-	signals := make(chan os.Signal, 2)
-	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
-	return signals, func() { signal.Stop(signals) }
+	signals, pipe := make(chan os.Signal, 3), make(chan os.Signal, 1)
+	signal.Notify(signals, askingToStop()...)
+	signal.Notify(pipe, syscall.SIGPIPE)
+	return signals, func() { signal.Stop(signals); signal.Stop(pipe) }
+}
+
+// askingToStop is the signals that ask a process to stop. A closed terminal
+// or a dropped SSH sends SIGHUP, unless the process was started under nohup
+// to outlive exactly that.
+func askingToStop() []os.Signal {
+	asking := []os.Signal{syscall.SIGTERM, syscall.SIGINT}
+	if !signal.Ignored(syscall.SIGHUP) {
+		asking = append(asking, syscall.SIGHUP)
+	}
+	return asking
 }
 
 // newWorker assembles one runner per project and the loop over them.
@@ -298,25 +315,35 @@ func newWorker(cmd *cobra.Command, opts *workOptions, onActivity func(string)) (
 	})
 }
 
-// stopper is a worker as its supervisor sees it: something that runs until
-// it is asked to stop, and something that can be asked.
+// stopper is a worker, or `mill run`'s one run, as its supervisor sees it:
+// something that runs until it is asked to stop, and something that can be
+// asked.
 type stopper interface {
 	Run(ctx context.Context) error
 	Drain()
 }
 
+// cleanupWindow is how long a killed worker has to write down what it
+// stopped and give its leases back. Each of those writes has a shorter bound
+// of its own; this one is for whatever does not listen to the kill.
+const cleanupWindow = time.Minute
+
+// errUnclean ends a process that stopped waiting for its own clean-up.
+var errUnclean = errors.New("killed without waiting for the clean-up; a lease still held keeps its node until its TTL")
+
 // supervise turns signals into the two stops docs/architecture.md §"Failure
 // and stop" names.
 //
-// The first SIGTERM is the graceful one: stop claiming, let the run in
+// The first signal is the graceful one: stop claiming, let the run in
 // flight reach a boundary, release its lease as a preemption, leave the
 // workspace intact. The second — or the grace window elapsing, which is the
 // same thing said by a clock rather than by an operator — kills the sessions
-// and makes the exit non-zero.
+// and makes the exit non-zero. A third, or cleanup elapsing, leaves the
+// worker behind mid-clean-up, so that a stop always ends the process.
 //
 // A caller with a context of its own (`serve --work`) still gets the
 // graceful stop, because a cancelled context asks for it too.
-func supervise(ctx context.Context, worker stopper, grace time.Duration, signals <-chan os.Signal) error {
+func supervise(ctx context.Context, worker stopper, grace, cleanup time.Duration, signals <-chan os.Signal) error {
 	// The worker's own context is never the one that is cancelled by a
 	// signal: a stop is a request the run answers by leaving itself
 	// resumable, and a cancelled context would instead cut its writes off
@@ -324,35 +351,40 @@ func supervise(ctx context.Context, worker stopper, grace time.Duration, signals
 	killable, kill := context.WithCancel(context.WithoutCancel(ctx))
 	defer kill()
 
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-signals:
-		case <-ctx.Done():
-			// A caller whose ctx is itself signal-derived delivers one
-			// SIGTERM to both destinations: ctx is cancelled and the same
-			// signal lands on the channel, dispatched back to back by the
-			// same os/signal loop. Drop a copy already queued from that
-			// delivery so the second select below does not read it as an
-			// unrelated second stop.
-			select {
-			case <-signals:
-			default:
-			}
-		case <-done:
-			return
-		}
-		worker.Drain()
-		select {
-		case <-signals:
-		case <-time.After(grace):
-		case <-done:
-			return
-		}
-		kill()
-	}()
+	done := make(chan error, 1)
+	go func() { done <- worker.Run(killable) }()
 
-	err := worker.Run(killable)
-	close(done)
-	return err
+	select {
+	case err := <-done:
+		return err
+	case <-signals:
+	case <-ctx.Done():
+		// A caller whose ctx is itself signal-derived delivers one
+		// SIGTERM to both destinations: ctx is cancelled and the same
+		// signal lands on the channel, dispatched back to back by the
+		// same os/signal loop. Drop a copy already queued from that
+		// delivery so the second select below does not read it as an
+		// unrelated second stop.
+		select {
+		case <-signals:
+		default:
+		}
+	}
+	worker.Drain()
+
+	select {
+	case err := <-done:
+		return err
+	case <-signals:
+	case <-time.After(grace):
+	}
+	kill()
+
+	select {
+	case err := <-done:
+		return err
+	case <-signals:
+	case <-time.After(cleanup):
+	}
+	return errUnclean
 }
