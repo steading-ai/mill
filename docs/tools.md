@@ -19,7 +19,8 @@ to the mill's host and account. If the socket it dials belongs to a worker
 running on a different host, it refuses rather than execute there under this
 host's files and login, and names the worker's host instead. A session
 elsewhere that wants work done files a skift node ([prd.md](prd.md) R-55),
-or drives that worker's own `mill run` through `mill work` on its host.
+or drives that worker's own `mill run` through `mill work` on its host. What
+it does when it stops, and what its exit status means, is §run.
 
 Every tool takes `--socket`; the readers take `--view`; the two `workspace`
 subcommands take `--workspace-dir`, since the files they answer about are on
@@ -731,6 +732,50 @@ principals carry no name ([skift's domain model](https://github.com/steading-ai/
 proves the socket is there and that this account resolves to a principal that
 may read the project; that the principal is the one called `mill` is not a
 question skift will answer today. Closing that gap is skift's to do.
+
+## run
+
+Drive one ready node in the calling process, on the code path a worker uses.
+`mill run --help` has the flags. What a script or a timer needs is what it
+means when the command ends.
+
+| Exit | Meaning |
+|---|---|
+| 0 | The run needs nothing more from this process. That is not the same as finished: see below |
+| 1 | It could not go on: a step or a service failed, the node was not ready, or a stop had to kill the step |
+| 75 | This process lost the run's lease and could not take it back, usually because another worker has it. It wrote nothing more |
+
+**Zero covers several endings.** The node is done; a gate is filed and waits
+for a person; a step used its retries and the run is parked on a gate; a
+person denied a gate; `mill cancel` stopped the step; a signal stopped the run
+at a step boundary; or the node was already closed in skift, and all that was
+left was to end its run `done` or `failed` to match. The node alone
+does not tell them apart, since waiting and parked both leave it blocked. Ask
+the ledger:
+
+```
+$ mill logs mill#18 --follow --tail 1
+```
+
+It exits 0 for `done`, 1 for `failed` or `abandoned`, 3 for `waiting` and 4
+for `parked` (§logs). A run that was stopped has not ended, so a follow of it
+keeps waiting; give it a timeout, or read `mill status`.
+
+**A stop takes up to three signals.** SIGTERM, SIGINT and SIGHUP all
+count, except a SIGHUP that `nohup` has the process ignore.
+
+1. The first lets the step in flight finish, gives the lease back and exits 0.
+   A question at a gate is withdrawn and the gate stays open.
+2. The second, or `--grace` running out (30s by default), kills the step, gives
+   the lease back and exits 1. A kill that lands after the node was completed
+   changes nothing, and exits 0.
+3. The third exits at once. So does a minute of clean-up.
+
+The next claim resumes the run at the step it stopped on. When the lease could
+not be given back, because of a third signal, a SIGKILL, or a skift that was
+not answering, the node cannot be claimed until the lease's TTL runs out.
+SIGKILL can also leave the step's processes running. Under systemd, allow
+`--grace` plus that minute in `TimeoutStopSec`.
 
 ## cancel
 
