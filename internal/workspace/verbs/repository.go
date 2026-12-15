@@ -411,9 +411,13 @@ func (r *repository) takeState(index bool) (err error) {
 	return nil
 }
 
-// trust makes the checkout's remote-tracking refs the repository's own. It is
-// for a checkout no session has written to yet.
-func (r *repository) trust() error {
+// trust makes the checkout's remote-tracking refs the repository's own, and
+// notes where it was cloned from. It is for a checkout no session has written
+// to yet.
+func (r *repository) trust(ctx context.Context, origin string) error {
+	if _, err := r.host.quiet(ctx, r.dir, r.env, nil, "config", originKey, origin); err != nil {
+		return err
+	}
 	remotes, err := refsIn(r.theirs, ".git", "refs/remotes")
 	if err != nil {
 		return err
@@ -423,6 +427,16 @@ func (r *repository) trust() error {
 		packed.WriteString(remotes[name] + " " + name + "\n")
 	}
 	return r.git.WriteFile("packed-refs", []byte(packed.String()), 0o600)
+}
+
+// originKey is where the repository's own config says what it was cloned from.
+const originKey = "mill.origin"
+
+// origin is what the checkout was cloned from, empty when the mill did not
+// keep it: the run is older than the repository.
+func (r *repository) origin(ctx context.Context) (string, error) {
+	out, err := r.host.quiet(ctx, r.dir, r.env, nil, "config", "--default", "", "--get", originKey)
+	return strings.TrimSpace(out), err
 }
 
 // takeFiles makes the repository's work tree what the checkout's is, but for

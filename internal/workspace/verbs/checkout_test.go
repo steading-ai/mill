@@ -76,6 +76,14 @@ func indexNaming(path, blob string) []byte {
 	return out.Bytes()
 }
 
+// elsewhereForge names a repository other than the one it pushes to.
+type elsewhereForge struct {
+	*catchUpForge
+	named string
+}
+
+func (f elsewhereForge) Repo() forge.Repo { return forge.Repo{CloneURL: f.named} }
+
 var _ = Describe("A checkout a session works in", Label("unit"), func() {
 	const secret = "the-hosts-own-words"
 
@@ -441,6 +449,24 @@ var _ = Describe("A checkout a session works in", Label("unit"), func() {
 			Expect(command.Args).NotTo(ContainElement("fetch"))
 		}
 	})
+
+	DescribeTable("catches up with the repository it was cloned from, whatever the checkout calls origin",
+		func(ctx context.Context, names func() string) {
+			v.Forge = elsewhereForge{catchUpForge: &catchUpForge{origin: origin}, named: names()}
+			clone = filepath.Join(GinkgoT().TempDir(), "clone")
+			Expect(v.Host.Clone(ctx, forge.GitAuth{}, origin, "", clone)).To(Succeed())
+			Expect(v.Host.Switch(ctx, clone, "feature-x")).To(Succeed())
+			runGit(clone, "remote", "set-url", "origin", host)
+			commitOn(origin, "theirs.txt", "theirs")
+
+			result, err := v.CatchUp(ctx, workspace.CatchUpRequest{Target: "main"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.Merged).To(BeTrue())
+			Expect(in("theirs.txt")).To(BeAnExistingFile())
+		},
+		Entry("when the forge names no repository", func() string { return "" }),
+		Entry("when the forge's is another one", func() string { return filepath.Join(host, "other.git") }),
+	)
 
 	It("does not wait on a pipe the session left where a file should be", func(ctx context.Context) {
 		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)

@@ -175,7 +175,7 @@ func (h Host) Clone(ctx context.Context, auth forge.GitAuth, origin, ref, checko
 		return err
 	}
 	defer r.close()
-	return r.trust()
+	return r.trust(ctx, origin)
 }
 
 // binary is the git to spawn.
@@ -431,20 +431,24 @@ func (v Verbs) CatchUp(ctx context.Context, request workspace.CatchUpRequest) (w
 		return workspace.CatchUpResult{}, errors.New("workspace: the checkout is on no branch to catch up")
 	}
 
-	remote := v.Remote()
-	if remote == "" {
-		return workspace.CatchUpResult{}, errors.New("workspace: the forge names no repository to catch up with")
-	}
 	r, err := v.Host.open(ctx, checkout.Dir, changes)
 	if err != nil {
 		return workspace.CatchUpResult{}, err
 	}
 	defer r.close()
+	// What the run was cloned from, which need not be the forge's repository.
+	origin, err := r.origin(ctx)
+	if err != nil {
+		return workspace.CatchUpResult{}, err
+	}
+	if origin == "" {
+		origin = v.Remote()
+	}
 	fetchRef := request.Target
 	if fetchRef == "" {
 		fetchRef = "HEAD"
 	}
-	if err := v.fetch(ctx, r, fetchRef); err != nil {
+	if err := v.fetch(ctx, r, origin, fetchRef); err != nil {
 		return workspace.CatchUpResult{}, err
 	}
 	target, err := runTrim(ctx, r, "rev-parse", "FETCH_HEAD")
@@ -503,10 +507,12 @@ func (v Verbs) CatchUp(ctx context.Context, request workspace.CatchUpRequest) (w
 	return workspace.CatchUpResult{Merged: true, SHA: sha}, nil
 }
 
-// fetch fetches from the forge's repository, whatever the checkout calls
-// origin, and moves the remote-tracking refs to match.
-func (v Verbs) fetch(ctx context.Context, r *repository, refs ...string) error {
-	remote := v.Remote()
+// fetch fetches from remote, whatever the checkout calls origin, and moves the
+// remote-tracking refs to match.
+func (v Verbs) fetch(ctx context.Context, r *repository, remote string, refs ...string) error {
+	if remote == "" {
+		return errors.New("workspace: neither the forge nor the run names a repository to fetch from")
+	}
 	auth, err := v.OriginAuth(ctx, remote)
 	if err != nil {
 		return err
@@ -815,7 +821,7 @@ func (v Verbs) signed(ctx context.Context, r *repository, checkout Checkout) err
 	if !errors.Is(err, ErrUnsigned) {
 		return err
 	}
-	if fetchErr := v.fetch(ctx, r); fetchErr != nil {
+	if fetchErr := v.fetch(ctx, r, v.Remote()); fetchErr != nil {
 		return fmt.Errorf("%w (and the forge could not be asked whether it has the commit: %w)", err, fetchErr)
 	}
 	return r.signed(ctx, checkout)
