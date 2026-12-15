@@ -519,6 +519,23 @@ var _ = Describe("The status verifier", Label("unit"), func() {
 		Expect(err).To(MatchError(ContainSubstring("as failed")))
 	})
 
+	// mill#97: a token that cannot read check runs is fixed by a person, who
+	// needs the forge's own words for what to fix.
+	It("says why the checks could not be read, and that nothing was reported red", func() {
+		s := step(forge.Success)
+		lacking := errors.New("github: the token lacks Checks: read on octo-org/thing")
+		s.Forge = &fixtureForge{statusErr: lacking}
+
+		result, err := verify(s)
+
+		Expect(result.Value).To(BeNil())
+		Expect(err).To(MatchError("status evidence: the forge could not be asked about " + sha + ": " + lacking.Error()))
+		Expect(evidence.ChecksUnread(err)).To(BeTrue())
+
+		_, err = verify(step(forge.Failed))
+		Expect(evidence.ChecksUnread(err)).To(BeFalse(), "a red check was read")
+	})
+
 	It("names the failing check and quotes its log, filtered to the assertion (AC1)", func() {
 		s := step(forge.Failed)
 		s.Forge = &fixtureForge{

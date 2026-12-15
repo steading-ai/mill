@@ -396,7 +396,8 @@ func Retire(ctx context.Context, f Forge, branch, comment string) (prURL string,
 
 // Account is who a forge says a credential belongs to, for `mill doctor`.
 type Account struct {
-	// Login is the account's name on the forge.
+	// Login is the account's name on the forge, or what the credential is
+	// when the forge does not give it a name.
 	Login string
 }
 

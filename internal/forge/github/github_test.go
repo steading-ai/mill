@@ -247,6 +247,23 @@ var _ = Describe("The GitHub forge adapter", Label("unit"), func() {
 		It("is failed when a commit status is red, whatever the check runs say", func() {
 			Expect(check("check_runs_success.json", "status_failure.json")).To(Equal(forge.Failed))
 		})
+
+		// Green statuses say nothing about the check runs the token was
+		// refused: one of those may be red.
+		It("is an error naming the permission, never green, when the token cannot read check runs", func(ctx context.Context) {
+			api.on(http.MethodGet, repoAPI+"/commits/"+head+"/check-runs", http.StatusForbidden, "not_accessible.json")
+			api.on(http.MethodGet, repoAPI+"/commits/"+head+"/status", http.StatusOK, "status_empty.json")
+			api.on(http.MethodGet, repoAPI+"/commits/"+head+"/statuses", http.StatusOK, "statuses_empty.json")
+
+			status, err := client.Checks(ctx, head)
+			Expect(status).To(BeEmpty())
+			var lacking *github.PermissionError
+			Expect(errors.As(err, &lacking)).To(BeTrue(), "%v", err)
+			Expect(lacking.Permission.Name).To(Equal("Checks"))
+
+			_, err = client.FailingChecks(ctx, head)
+			Expect(errors.As(err, &lacking)).To(BeTrue(), "%v", err)
+		})
 	})
 
 	Describe("the failing checks on a commit, and their logs", func() {
