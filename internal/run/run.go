@@ -651,10 +651,11 @@ func (r *Runner) drive(ctx context.Context, claimed *skift.Claimed, draining <-c
 // A done node with the run's own complete request id on record is the
 // crash window of Invariant 11 — the completing patch landed and store.Done
 // did not — and the run is marked done under the lease the ledger still
-// holds, which is the one that sent the patch. A done node with no such id
-// was completed by someone else, and a dropped node was dropped underneath
-// the run; both fail the run with the reason on the event, after every
-// open attempt is aborted so no token outlives it. Skift's fence means a
+// holds, which is the one that sent the patch. Otherwise the node was closed
+// by someone else, and what that means is the forge's to say: a run whose
+// pull request merged delivered, however the merge came about, and is done;
+// any other fails with the reason on the event. Both come after every open
+// attempt is aborted, so no token outlives the run. Skift's fence means a
 // node is closed underneath a run only while the run holds no live lease,
 // which is why the write presents none: there is no lease to compare
 // against, and the row lock alone serialises it (Invariant 9's leaseless
@@ -665,13 +666,20 @@ func (r *Runner) drive(ctx context.Context, claimed *skift.Claimed, draining <-c
 // pull request. A run that delivered has a merged pull request to leave
 // alone, and a run that never chose a workflow pushed nothing. Neither
 // cleanup failing fails the reconciliation: the ledger is right, and the
-// host's reconciliation pass finishes what this could not.
+// host's reconciliation pass finishes what this could not. A forge that
+// cannot say whether the pull request merged does fail it, before anything
+// is written: the ending is terminal, so it waits for an answer.
 func (r *Runner) reconcileClosed(ctx context.Context, run *millv1.Run, node *skiftv1.Node) (string, error) {
 	ref := node.GetReference()
 	switch run.GetStatus() {
 	case millv1.RunStatus_RUN_STATUS_DONE, millv1.RunStatus_RUN_STATUS_FAILED, millv1.RunStatus_RUN_STATUS_ABANDONED:
 		r.printf("%s is already %s\n", ref, domain.RunStatusName(run.GetStatus()))
 		return "already " + domain.RunStatusName(run.GetStatus()), nil
+	}
+
+	repo, repoErr := r.repositoryOf(ctx, run.GetNodeRef())
+	if repoErr != nil {
+		r.options.Log.Debug("no repository for the closed node's run", "run", run.GetId(), "error", repoErr)
 	}
 
 	var action, reason string
@@ -693,25 +701,35 @@ func (r *Runner) reconcileClosed(ctx context.Context, run *millv1.Run, node *ski
 		return "", fmt.Errorf("%w: %s is open; nothing to reconcile", ErrRefused, ref)
 	}
 	if action == "failed" {
+		merged, err := r.mergedPullRequest(ctx, run, repo, repoErr)
+		if err != nil {
+			return "", err
+		}
+		if merged != "" {
+			action, reason = "done", "pull request merged outside the run"
+		}
 		if _, err := call(ctx, r.options.Store.AbortOpenStepRuns, &millv1.AbortOpenStepRunsRequest{
 			RunId:  run.GetId(),
 			Reason: reason,
 		}); err != nil {
 			return "", err
 		}
-		if _, err := call(ctx, r.options.Store.Fail, &millv1.FailRequest{
-			RunId:  run.GetId(),
-			Reason: reason,
-		}); err != nil {
-			return "", err
+		if merged != "" {
+			if _, err := call(ctx, r.options.Store.Done, &millv1.DoneRequest{RunId: run.GetId()}); err != nil {
+				return "", err
+			}
+			r.printf("%s: run %s done: %s merged outside the run\n", ref, run.GetId(), merged)
+		} else {
+			if _, err := call(ctx, r.options.Store.Fail, &millv1.FailRequest{
+				RunId:  run.GetId(),
+				Reason: reason,
+			}); err != nil {
+				return "", err
+			}
+			r.printf("%s: run %s failed: %s\n", ref, run.GetId(), reason)
 		}
-		r.printf("%s: run %s failed: %s\n", ref, run.GetId(), reason)
 	}
 
-	repo, err := r.repositoryOf(ctx, run.GetNodeRef())
-	if err != nil {
-		r.options.Log.Debug("no repository for the closed node's run", "run", run.GetId(), "error", err)
-	}
 	r.discardWorkspace(ctx, run, repo)
 	if action == "failed" && run.GetWorkflowId() != "" {
 		comment := fmt.Sprintf("Closed: run %s of %s ended because its %s (%s).",
@@ -721,6 +739,51 @@ func (r *Runner) reconcileClosed(ctx context.Context, run *millv1.Run, node *ski
 		}
 	}
 	return action, nil
+}
+
+// mergedPullRequest is the URL of the run's pull request when the forge says
+// it merged, and empty when it did not or the run never opened one. The pull
+// request is the one a `url` step of this run recorded, read by its number:
+// asked about the branch, the forge can answer with a pull request a person
+// opened after that one merged, or with an earlier generation's.
+func (r *Runner) mergedPullRequest(ctx context.Context, run *millv1.Run, repo Repository, repoErr error) (string, error) {
+	detail, err := call(ctx, r.options.Store.Inspect, &millv1.InspectRequest{Id: run.GetId()})
+	if err != nil {
+		return "", err
+	}
+	var opened string
+	for _, step := range detail.GetSteps() {
+		if url := step.GetEvidence().GetUrl(); url != "" {
+			opened = url
+		}
+	}
+	if opened == "" {
+		return "", nil
+	}
+	if repoErr != nil {
+		return "", fmt.Errorf("asking whether %s merged: %w", opened, repoErr)
+	}
+	if repo.Forge == nil {
+		return "", nil
+	}
+	number, err := forge.PRNumber(opened)
+	if err != nil {
+		return "", err
+	}
+	pr, err := repo.Forge.PRByNumber(ctx, number)
+	if err != nil {
+		return "", fmt.Errorf("asking whether %s merged: %w", opened, err)
+	}
+	// A project pointed at another repository since has its own pull request
+	// with this number, and what became of that one says nothing.
+	if pr.Branch != run.GetBranch() {
+		return "", fmt.Errorf("asking whether %s merged: the forge's number %d is for the branch %q, not %q",
+			opened, number, pr.Branch, run.GetBranch())
+	}
+	if !pr.Merged() {
+		return "", nil
+	}
+	return opened, nil
 }
 
 // repositoryOf resolves the repository of the project a qualified node

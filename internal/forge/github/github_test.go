@@ -463,6 +463,18 @@ var _ = Describe("The GitHub forge adapter", Label("unit"), func() {
 			Expect(err).NotTo(HaveOccurred())
 		})
 
+		It("reads one pull request by number, without asking about its branch", func(ctx context.Context) {
+			api.on(http.MethodGet, repoAPI, http.StatusOK, "repository.json")
+			api.on(http.MethodGet, repoAPI+"/pulls", http.StatusOK, "pulls_open.json")
+			api.on(http.MethodGet, repoAPI+"/pulls/7", http.StatusOK, "pull_merged.json")
+
+			pr, err := client.PRByNumber(ctx, 7)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(pr.Merged()).To(BeTrue())
+			Expect(pr.Branch).To(Equal(branch))
+			Expect(api.count(http.MethodGet, repoAPI+"/pulls")).To(Equal(1), "the one read, and no listing")
+		})
+
 		It("refuses to read a merge commit before the merge", func(ctx context.Context) {
 			api.on(http.MethodGet, repoAPI+"/pulls/7", http.StatusOK, "pull_opened.json")
 

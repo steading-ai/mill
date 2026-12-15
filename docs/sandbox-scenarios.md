@@ -1182,6 +1182,51 @@ Feature: Reconciliation on resume
     Then the run is failed as completed outside the run
 
   @db
+  Scenario: A run whose pull request merged outside it is done
+    Given a run parked at its merge, whose pull request a person merged
+    And its node dropped
+    When the worker sweeps
+    Then the run is done, its workspace destroyed, and its branch and pull request left alone
+
+  @db
+  Scenario: A later pull request from the branch of a merged one is left alone
+    Given a run parked at its merge, whose pull request a person merged
+    And a pull request a person opened since from the same branch
+    And its node dropped
+    When the worker sweeps
+    Then the run is done, and the later pull request and the branch are left alone
+
+  @db
+  Scenario: An older pull request touched since does not hide the merged one
+    Given a run parked at its merge, whose pull request a person merged
+    And an older closed pull request from the same branch, touched since
+    And its node dropped
+    When the worker sweeps
+    Then the run is done and the branch is left alone
+
+  @db
+  Scenario: A merged pull request the run did not open does not make it done
+    Given a run parked at its merge, whose own pull request was closed
+    And a merged pull request from the same branch that is another generation's
+    And its node dropped
+    When the worker sweeps
+    Then the run is failed with the drop as the reason
+
+  @db
+  Scenario: A pull request number that is another branch's decides nothing
+    Given a run parked at its merge whose node was dropped
+    And a project since pointed at a repository where that number is another branch's merged pull request
+    When the worker sweeps
+    Then the run is still parked and the pass records a failure finding
+
+  @db
+  Scenario: A forge that cannot say whether the pull request merged leaves the run for the next sweep
+    Given a run parked at its merge whose node was dropped
+    And a forge that cannot be asked
+    When the worker sweeps
+    Then the run is still parked and the pass records a failure finding
+
+  @db
   Scenario: A completion the store missed is caught up
     Given a run whose completing patch landed and whose store write did not
     When the worker sweeps

@@ -43,7 +43,8 @@ const (
 	DefaultSweepInterval = DefaultTTL
 	// FindingStranded is a live run whose node skift had closed, caught up
 	// with it: `failed`, or `done` when the run's own completing patch had
-	// landed and the store missed it.
+	// landed and the store missed it, or when its pull request was merged
+	// outside the run.
 	FindingStranded machine.FindingKind = "stranded"
 	// FindingStopped is a live run whose node skift still shows open, but
 	// with no lease held: the worker that had it is simply gone, with no
