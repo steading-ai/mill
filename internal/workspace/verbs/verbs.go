@@ -160,7 +160,11 @@ func (h Host) Switch(ctx context.Context, dir, branch string) error {
 			return err
 		}
 	}
-	if _, err := r.run(ctx, nil, "symbolic-ref", "-m", "checkout: moving to "+branch, "HEAD", ref); err != nil {
+	from := strings.TrimSpace(string(r.taken["HEAD"]))
+	if name, symbolic := strings.CutPrefix(from, "ref: "); symbolic {
+		from = strings.TrimPrefix(name, "refs/heads/")
+	}
+	if _, err := r.run(ctx, nil, "symbolic-ref", "-m", "checkout: moving from "+from+" to "+branch, "HEAD", ref); err != nil {
 		return err
 	}
 	return r.giveBack(ctx)

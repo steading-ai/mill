@@ -494,7 +494,7 @@ var _ = Describe("A checkout a session works in", Label("unit"), func() {
 		Expect(runGit(clone, "symbolic-ref", "HEAD")).To(Equal("refs/heads/feature-x\n"))
 		Expect(runGit(clone, "rev-parse", "feature-x")).To(Equal(runGit(clone, "rev-parse", "main")))
 		Expect(runGit(clone, "status", "--porcelain")).To(Equal(before))
-		Expect(runGit(clone, "reflog", "-1", "--format=%gs", "HEAD")).To(ContainSubstring("feature-x"))
+		Expect(runGit(clone, "reflog", "-1", "--format=%gs", "HEAD")).To(Equal("checkout: moving from main to feature-x\n"))
 	})
 
 	It("makes a run without indexing again the packs git just cloned, and still indexes a session's", func(ctx context.Context) {
