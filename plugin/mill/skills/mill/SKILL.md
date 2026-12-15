@@ -119,9 +119,12 @@ gone.
 
 The git verbs (`git.status`, `git.commit`, `git.push` and the rest) run on
 the host, in the mill's own copy of the repository, not in `/work/.git`. What
-`.git/config` and `.git/hooks` say does not apply to them. So Git LFS does
-not work through them: `git.commit` stores an LFS file's content, not a
-pointer, and `git.status` lists checked-out LFS files as modified.
+`.git/config` and `.git/hooks` say does not apply to them: no hook runs,
+and `core.autocrlf` and `core.fileMode` are ignored, so `git.commit` stores
+line endings as the file has them (use `.gitattributes`) and records a mode
+change. Git LFS does not work through them either: `git.commit` stores an
+LFS file's content, not a pointer, and `git.status` lists checked-out LFS
+files as modified.
 
 This skill is mounted read-only at `~/.claude/skills/mill`; the rest of
 `~/.claude` is yours to write. `VERSION` beside this file is the version of

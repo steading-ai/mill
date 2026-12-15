@@ -7,11 +7,7 @@ date: 2026-12-15
 
 ## Context and Problem Statement
 
-The git verbs and the merge gate's catch-up run on the host, with the mill's signing key and forge credential, so that neither enters the machine a session works in ([Sandbox §Verbs](../sandbox.md#verbs)). They used to run git in the run's checkout. A session writes all of that checkout, `.git` included, and git obeys the repository it runs in:
-
-- Its config can rewrite the push URL or name a proxy, so the forge token goes to a server the session picked, or name a program (a filter, a diff or merge driver, an ssh command, a signing program) that git runs on the host as the mill's account.
-- A link in `.git` sends git's own writes, with text the session chose, to a host path, and an index entry or alternates can make git read host files and other repositories.
-- Refs, replace refs and grafts change what git says history is, so an unsigned commit could pass the push's signature check.
+The git verbs and the merge gate's catch-up run on the host, with the mill's signing key and forge credential, so that neither enters the machine a session works in ([Sandbox §Verbs](../sandbox.md#verbs)). They used to run git in the run's checkout. A session writes all of that checkout, `.git` included, and git obeys the repository it runs in: its config, the links in `.git` and its refs decide where git sends the push and the credential with it, which programs it runs and which files it reads and writes on the host, and what it says history is, which the push's signature check relies on.
 
 Turning off hooks and a few config keys with `-c` closed some routes and left the rest. The keys that matter are many and new git versions add more, and most of the routes above are not config at all.
 
@@ -33,14 +29,15 @@ How should the host run git on a repository whose `.git` it cannot trust?
 
 ## Decision Outcome
 
-Chosen option: **a repository of the mill's own beside the checkout**. Each checkout gets `.mill-<name>` next to it, which no machine binds. A verb copies in a fixed list (HEAD, the branches, the index, a merge in progress, the ignore and attribute rules, the objects and the files git does not ignore) through an `os.Root` on the checkout, runs git there under the mill's configuration alone, and copies back what changed through the same root. Config, hooks, alternates, grafts, replace refs and remote-tracking refs are never read. Objects are stored under the hash of their content. The push check trusts only the remote-tracking refs the mill's own clone and fetches wrote, and asks the forge again before it refuses.
+Chosen option: **a repository of the mill's own beside the checkout**. Each checkout gets `.mill-<name>` next to it, which no machine binds. A verb copies in a fixed list through an `os.Root` on the checkout, runs git there under the mill's configuration alone, and gives back through the same root what the checkout lacks, judged against the checkout itself, so a verb that refused to write back or a mill stopped partway leaves nothing missing. Config, hooks, alternates, grafts, replace refs and remote-tracking refs are never read. Objects are stored under the hash of their content. The push check trusts only the remote-tracking refs the mill's own clone and fetches wrote. [Sandbox §Verbs](../sandbox.md#verbs) has the details, shallow history included.
 
 ### Consequences
 
 - **Good**: A session cannot change what git does, only what it is given: the files and history the mill copies, by name.
 - **Good**: The routes are closed by what is copied, not by a list of what is refused, so a config key a new git adds is closed already.
 - **Bad**: Git LFS through `git lfs install --local` stops working: its filters and hooks live in the files the verbs no longer read. Support for LFS would have to be the mill's own.
-- **Bad**: A second copy of the objects and work tree on disk, and each verb costs a copy: in a checkout of 20,000 files, about half a second to a second for `git.status` instead of 50 ms.
+- **Bad**: A second copy of the objects and work tree on disk, and each verb copies what changed: in a 14,367-file checkout, `git.status` about 0.4 s instead of 70 ms, and the first verb of a run about 2 s ([Sandbox §Verbs](../sandbox.md#verbs)).
+- **Bad**: The checkout's own settings, `core.autocrlf` and `core.fileMode` among them, no longer apply, and neither do the hooks v0.2.0 ran.
 - **Bad**: A verb that finds the session changed the branch, index or merge state while it ran refuses to write back, and the session calls it again.
 - **Neutral**: One git still reads the checkout itself, `ls-files`, to list its files. It opens only `.gitignore` files and is killed after a minute, since an open of a pipe there never returns.
 - **Neutral**: The local backend is unchanged as a boundary. Its sessions can write the mill's repository directly.
