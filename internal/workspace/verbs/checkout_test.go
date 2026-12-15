@@ -481,6 +481,36 @@ var _ = Describe("A checkout a session works in", Label("unit"), func() {
 		_, err = v.Git().Status(ctx)
 		Expect(err).To(MatchError(workspace.ErrNotRegular))
 	})
+
+	// Git opens a work tree's .gitignore itself, while it lists the files a
+	// verb copies, and an open of a pipe waits for a writer that never comes.
+	Describe("a pipe the session left where an ignore file should be", func() {
+		BeforeEach(func() {
+			_ = os.Remove(in(".gitignore"))
+			Expect(syscall.Mkfifo(in(".gitignore"), 0o600)).To(Succeed())
+		})
+
+		returns := func(call func() error) {
+			GinkgoHelper()
+			done := make(chan error, 1)
+			go func() { done <- call() }()
+			Eventually(done).WithTimeout(30 * time.Second).Should(Receive(HaveOccurred()))
+		}
+
+		It("holds a verb no longer than the session waits for it", func(ctx context.Context) {
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			returns(func() error { _, err := v.Git().Status(ctx); return err })
+		})
+
+		It("holds catch-up, which nothing else bounds, only so long", func(ctx context.Context) {
+			DeferCleanup(verbs.SetListLimit(2 * time.Second))
+			returns(func() error {
+				_, err := v.CatchUp(context.WithoutCancel(ctx), workspace.CatchUpRequest{Target: "main"})
+				return err
+			})
+		})
+	})
 })
 
 func contains(args []string, word string) bool {

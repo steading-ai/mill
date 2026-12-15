@@ -33,6 +33,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 
 	"github.com/steading-ai/mill/internal/forge"
 	"github.com/steading-ai/mill/internal/workspace"
@@ -283,6 +284,18 @@ func (h Host) spawn(ctx context.Context, dir string, repo map[string]string, std
 	if err != nil {
 		return nil, nil, err
 	}
+	// The spawner leaves a process alone when ctx ends, and git can wait
+	// forever on what a session left in the checkout: a pipe where it opens
+	// a file. So the end of ctx kills it.
+	finished := make(chan struct{})
+	defer close(finished)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = process.Signal(syscall.SIGKILL)
+		case <-finished:
+		}
+	}()
 	var pipes sync.WaitGroup
 	var stdinErr, stderrErr error
 	pipes.Go(func() {
@@ -295,6 +308,9 @@ func (h Host) spawn(ctx context.Context, dir string, repo map[string]string, std
 	stdout, err = io.ReadAll(process.Stdout)
 	pipes.Wait()
 	result := process.Wait()
+	if ctx.Err() != nil {
+		return stdout, stderr, ctx.Err()
+	}
 	if err := errors.Join(err, stderrErr); err != nil {
 		return stdout, stderr, err
 	}

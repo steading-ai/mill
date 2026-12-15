@@ -439,6 +439,10 @@ func (r *repository) origin(ctx context.Context) (string, error) {
 	return strings.TrimSpace(out), err
 }
 
+// listLimit is how long git may take to list a checkout's files: well under a
+// second for 20,000 of them.
+var listLimit = time.Minute
+
 // takeFiles makes the repository's work tree what the checkout's is, but for
 // what git ignores. A file whose size and time are the copy's is not read
 // again.
@@ -446,9 +450,17 @@ func (r *repository) takeFiles(ctx context.Context) error {
 	// The one command that looks at the checkout itself. It opens no file but
 	// ignore rules and writes nothing, and its answer is only names: what is
 	// behind one is for the Tree to say.
+	//
+	// It does open each .gitignore, and an open of a pipe waits for a writer,
+	// so it gets listLimit and no longer, whatever bounds the verb.
 	env := maps.Clone(r.env)
 	env["GIT_WORK_TREE"] = r.checkout
-	out, err := r.host.quiet(ctx, r.checkout, env, nil, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	listing, cancel := context.WithTimeout(ctx, listLimit)
+	defer cancel()
+	out, err := r.host.quiet(listing, r.checkout, env, nil, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return fmt.Errorf("listing its files took longer than %s: a pipe where a .gitignore should be?", listLimit)
+	}
 	if err != nil {
 		return err
 	}
