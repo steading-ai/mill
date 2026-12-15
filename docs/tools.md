@@ -874,8 +874,9 @@ branch the forge could not be asked about, is a `failure` line and a non-zero
 exit. It is left as it was for the next sweep, and the rest are still swept:
 with no forge credential in this shell, a run that chose a workflow is not
 ended. A project with no `vcs_url` has no forge to ask, so its runs are ended
-and nothing is closed. Nothing schedules this: put it in a timer or a cron
-entry on a host that has no worker.
+and nothing is closed, except a run that had opened a pull request, which
+stays (`docs/ledger.md` §Sweep). Nothing schedules this: put it in a timer or a
+cron entry on a host that has no worker.
 
 It refuses while a worker on this host answers `--socket`, because two sweeps
 of the same runs would race. The worker says which host it is on and not which
