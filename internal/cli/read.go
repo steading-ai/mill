@@ -71,7 +71,7 @@ func parseViewName(text string) (view, error) {
 // much of the answer to render.
 type readOptions struct {
 	socket       string
-	skiftSocket  string
+	skiftAt      skiftTarget
 	project      string
 	view         string
 	statuses     []string
@@ -1149,16 +1149,26 @@ func addReadFlags(cmd *cobra.Command, opts *readOptions) {
 
 // addSkiftFlags puts the flags a tool that reads skift takes.
 func addSkiftFlags(cmd *cobra.Command, opts *readOptions) {
-	cmd.Flags().StringVar(&opts.skiftSocket, "skift-socket", envOr(skiftSocketEnv, defaultSkiftSocket), "path of skift's unix socket (default: $"+skiftSocketEnv+")")
+	opts.skiftAt.bind(cmd.Flags())
 	cmd.Flags().StringVar(&opts.project, "project", envOr(skiftProjectEnv, ""), "skift project a bare #7 reference resolves in (default: $"+skiftProjectEnv+")")
 }
+
+// gateLookupTimeout bounds the one question a read tool asks skift. A socket
+// nobody listens on fails at once; an address behind a host that is asleep
+// or unreachable does not.
+const gateLookupTimeout = 5 * time.Second
 
 // skiftFor resolves gate nodes through skift. A gate the service cannot be
 // asked about yields its id and no title: a read tool that cannot reach
 // skift still answers everything the ledger knows.
 func skiftFor(opts readOptions) gates {
-	client := skift.Dial(opts.skiftSocket, opts.project)
+	client, dialErr := opts.skiftAt.dial(opts.project)
 	return func(ctx context.Context, nodeRef, runID, gateNodeID string) (string, string) {
+		if dialErr != nil {
+			return gateNodeID, ""
+		}
+		ctx, cancel := context.WithTimeout(ctx, gateLookupTimeout)
+		defer cancel()
 		// A skift reference is `#7`, never an id, so a gate id is resolved
 		// the way the run loop resolves it: the gates filed on the run's own
 		// node, matched by id (docs/domain-model.md §Gate).

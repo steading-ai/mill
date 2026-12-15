@@ -265,7 +265,7 @@ the package installs; the timers are user units under the account:
 
 The package is the other way in: `make package` builds an rpm per architecture from `packaging/nfpm.yaml` — the binary, the built sidecar with its dependencies under `/usr/lib/mill/sidecar`, the workflows under `/usr/share/mill/workflows`, the unit, a `sysusers.d` fragment for the `mill` account and a default `/etc/mill/config.yaml` on the `local` backend that names the installed paths. It carries none of the sandbox's host half (`docs/sandbox.md` §"What the host provides"); `workspace: machine` is homestead's to provision. A release carries the same rpm, attested, which pkgs.stead.ing serves. It also carries an image that runs a worker, a compose file that runs it beside skift, and the archives Homebrew and mise install (`docs/adrs/019-releases.md`, `docs/install.md`).
 
-The mill never runs across zones; it is one more thing in the operator's account that reaches skift over the socket — which is why skift sees the operator, and why `harness: mill` on every lease is not optional.
+The mill never runs across zones; it is one more thing in the operator's account that reaches skift over the socket, or over a tailnet address when skift is on another host (`skift-address`; skift then knows the caller by its tailnet node, mill sends no credential, and the isolation caveat in [Sandbox §Credentials](sandbox.md#credentials) applies) — which is why skift sees the operator, and why `harness: mill` on every lease is not optional.
 
 ## Failure and stop
 
