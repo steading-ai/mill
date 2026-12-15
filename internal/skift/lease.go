@@ -24,6 +24,10 @@ type Claimed struct {
 	// call. Nil from a skift older than the field, which [Client.GetProject]
 	// answers for.
 	Project *skiftv1.Project
+	// Asked is when this host sent the request that took the lease. Skift
+	// cannot have granted it earlier, so the TTL counted from here never
+	// outlasts the lease.
+	Asked time.Time
 }
 
 // Claim takes a lease on one named node.
@@ -81,6 +85,7 @@ func (c *Client) Claim(ctx context.Context, ref string) (*Claimed, error) {
 // claimLabelled asks for the next ready node carrying label and insists it is
 // the node the caller meant.
 func (c *Client) claimLabelled(ctx context.Context, label, nodeID string) (*Claimed, error) {
+	asked := time.Now()
 	res, err := c.work.ClaimNext(ctx, connect.NewRequest(&skiftv1.ClaimNextRequest{
 		RequestId:  nonce("claim"),
 		Filter:     &skiftv1.NodeFilter{Projects: []string{c.project}, Labels: []string{label}},
@@ -103,7 +108,7 @@ func (c *Client) claimLabelled(ctx context.Context, label, nodeID string) (*Clai
 		_ = c.Release(ctx, lease.GetId(), skiftv1.ReleaseReason_RELEASE_REASON_PREEMPTED, "mill: not the node asked for")
 		return nil, fmt.Errorf("skift: claim returned %s, not the node asked for", node.GetReference())
 	}
-	return &Claimed{Node: node, Lease: lease, Project: res.Msg.GetProject()}, nil
+	return &Claimed{Node: node, Lease: lease, Project: res.Msg.GetProject(), Asked: asked}, nil
 }
 
 // Heartbeat renews a lease. A refusal is [ErrFenced]: the lease expired and
@@ -216,6 +221,7 @@ func (c *Client) ClaimNext(ctx context.Context, projects, labels []string, wait 
 	requestID := nonce("claim")
 	deadline := time.Now().Add(wait)
 	for {
+		asked := time.Now()
 		res, err := c.work.ClaimNext(ctx, connect.NewRequest(&skiftv1.ClaimNextRequest{
 			RequestId: requestID,
 			Filter: &skiftv1.NodeFilter{
@@ -233,7 +239,7 @@ func (c *Client) ClaimNext(ctx context.Context, projects, labels []string, wait 
 			return nil, wrap("skift: claim next", err)
 		}
 		if node, lease := res.Msg.GetNode(), res.Msg.GetLease(); node != nil && lease != nil {
-			return &Claimed{Node: node, Lease: lease, Project: res.Msg.GetProject()}, nil
+			return &Claimed{Node: node, Lease: lease, Project: res.Msg.GetProject(), Asked: asked}, nil
 		}
 		if !time.Now().Before(deadline) {
 			return nil, nil

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"connectrpc.com/connect"
@@ -118,6 +120,36 @@ var _ = Describe("The run loop", Label(testsupport.DBLabel), func() {
 
 			cancel := f.cancelRun(ctx)
 			Expect(cancel).To(Succeed())
+			Eventually(done, 20*time.Second).Should(Receive(BeNil()))
+		})
+
+		It("keeps the step and the lease through a skift outage shorter than the lease", func() {
+			f.node(ctx, "a blip", "Skift goes away for a couple of seconds while this one is worked.")
+			f.script(fake.Script{Hold: true, Cancelled: fake.Terminal("stopped", nil, nil)})
+
+			link := &cuttableLink{RoundTripper: f.skift.HTTPClient().Transport}
+			runner := f.runner(func(o *run.Options) {
+				o.TTL = 30 * time.Second
+				o.Interval = 200 * time.Millisecond
+				o.Skift = skift.New(&http.Client{Transport: link}, f.skift.BaseURL(), project)
+			})
+			done := make(chan error, 1)
+			go func() { done <- runner.Execute(ctx, f.nodeRef) }()
+
+			Eventually(func() int { return len(f.harness.Calls()) }, 30*time.Second, 100*time.Millisecond).
+				Should(BeNumerically(">", 0))
+			lease := f.leaseOf(ctx).GetId()
+			Expect(lease).NotTo(BeEmpty())
+
+			link.cut.Store(true)
+			Eventually(link.refused.Load, 10*time.Second).Should(BeNumerically(">=", 5))
+			link.cut.Store(false)
+
+			Consistently(done, 2*time.Second).ShouldNot(Receive())
+			Expect(verbs(f.harness.Calls())).NotTo(ContainElement("cancel"))
+			Expect(f.leaseOf(ctx).GetId()).To(Equal(lease))
+
+			Expect(f.cancelRun(ctx)).To(Succeed())
 			Eventually(done, 20*time.Second).Should(Receive(BeNil()))
 		})
 	})
@@ -540,6 +572,21 @@ func (b *blockingUsage) RecordUsage(ctx context.Context, _ *connect.Request[mill
 		return nil, b.answer(ctx)
 	}
 	return nil, ctx.Err()
+}
+
+// cuttableLink is the connection to skift, refusing every call while cut.
+type cuttableLink struct {
+	http.RoundTripper
+	cut     atomic.Bool
+	refused atomic.Int64
+}
+
+func (l *cuttableLink) RoundTrip(req *http.Request) (*http.Response, error) {
+	if l.cut.Load() {
+		l.refused.Add(1)
+		return nil, errors.New("connection refused")
+	}
+	return l.RoundTripper.RoundTrip(req)
 }
 
 // cutByTransport is the cancellation as a Connect client can report it when

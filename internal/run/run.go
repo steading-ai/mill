@@ -403,6 +403,9 @@ type state struct {
 	// goroutine writes it when a fenced heartbeat wins the node back. Both
 	// happen concurrently, so this is atomic rather than a plain string.
 	lease atomic.Pointer[string]
+	// held is how long that lease is known to last. Only the heartbeat's
+	// goroutine touches it once the heartbeat has started.
+	held hold
 	// skift is the run's own skift client, scoped to the project the claim
 	// landed in — the worker's own client when the claim carried none (a
 	// skift older than the project field). Every write and gate read this
@@ -594,6 +597,7 @@ func (r *Runner) drive(ctx context.Context, claimed *skift.Claimed, draining <-c
 		retried:  map[string]int64{},
 		draining: draining,
 		process:  ctx,
+		held:     holdOf(claimed),
 	}
 	s.setLease(claimed.Lease.GetId())
 	if claimed.Project != nil {

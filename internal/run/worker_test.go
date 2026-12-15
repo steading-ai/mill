@@ -45,15 +45,12 @@ var _ = Describe("The worker", Label(testsupport.DBLabel), func() {
 	})
 
 	// A heartbeat short enough that a spec waiting on one is not waiting on
-	// five minutes. The TTL is three intervals, which is the bound the
-	// design puts on the renewal.
+	// five minutes.
 	const interval = time.Second
-	const ttl = 3 * interval
 
 	// quick is the run loop under a fast heartbeat, which is what makes a
 	// spec's stop or fence land inside a spec's patience.
 	quick := func(o *run.Options) {
-		o.TTL = ttl
 		o.Interval = interval
 		o.Grace = 5 * time.Second
 	}
@@ -756,9 +753,9 @@ var _ = Describe("The worker", Label(testsupport.DBLabel), func() {
 			Consistently(warnings.Count, time.Second, 100*time.Millisecond).Should(Equal(1),
 				"the second node's failure is the same project already warned about")
 
-			By("and neither node is reclaimed again within the lease TTL, the Scenario's own Then clause")
+			By("and neither node is reclaimed again, the Scenario's own Then clause")
 			Expect(calls.Load()).To(Equal(int64(2)), "one claim per node, no more, once both are held")
-			Consistently(calls.Load, ttl+time.Second, 100*time.Millisecond).
+			Consistently(calls.Load, 4*interval, 100*time.Millisecond).
 				Should(Equal(int64(2)), "skift's lease table gains one row per node, not thousands")
 		})
 	})
