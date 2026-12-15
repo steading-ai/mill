@@ -150,6 +150,36 @@ var _ = Describe("The stranded-run sweep", Label(testsupport.DBLabel), func() {
 		Expect(stranded(report)[0].Detail).To(ContainSubstring("(selecting)"))
 	})
 
+	// Scenario: A run whose branch the forge will not be asked about waits for a sweep that can close it
+	//   Given a run at step 2 whose lease was released, and its node dropped
+	//   When a sweep with no forge credential runs
+	//   Then the run is still stopped and the pass records a failure finding
+	//   And a later sweep with a credential fails the run and closes its branch
+	It("A run whose branch the forge will not be asked about waits for a sweep that can close it", func() {
+		atStepTwo()
+		first := f.runOf(ctx)
+		f.drop(ctx, f.nodeRef)
+		status := func() millv1.RunStatus {
+			return f.inspectRun(ctx, first.GetId()).GetSummary().GetRun().GetStatus()
+		}
+
+		By("when a sweep with no forge credential runs, the run is left for the next one")
+		report := sweep(func(o *run.Options) {
+			o.Repositories = func(context.Context, *skiftv1.Project) (run.Repository, error) {
+				return run.Repository{Forge: refusingForge{f.forge}, Origin: f.origin}, nil
+			}
+		})
+		Expect(status()).To(Equal(millv1.RunStatus_RUN_STATUS_STOPPED))
+		Expect(stranded(report)).To(BeEmpty())
+		Expect(report.Of(machine.FindingFailure)).To(HaveLen(1))
+		Expect(report.Of(machine.FindingFailure)[0].Detail).To(ContainSubstring("no credential for this repository"))
+
+		By("and a later sweep with a credential fails it and closes its branch")
+		Expect(stranded(sweep())).To(HaveLen(1))
+		Expect(status()).To(Equal(millv1.RunStatus_RUN_STATUS_FAILED))
+		Expect(f.forge.branchesDeleted()).To(ContainElement(first.GetBranch()))
+	})
+
 	// Scenario: A parked run whose node was dropped fails
 	//   Given a run parked with its gate unanswered
 	//   And its node dropped

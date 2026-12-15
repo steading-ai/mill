@@ -11,7 +11,7 @@ mill run       Single-run mode. One node, given, same code path as work
 mill restart   Abandon a node's run and start a new generation. Human-only
 mill mcp       The same client as the CLI, as a stdio MCP server
 mill <read>    status · inspect · explain · logs · history · cost · workflow · workspace · doctor
-mill <operate> cancel · rerun · restart · workflow push/pull · workspace clean
+mill <operate> cancel · rerun · restart · sweep · workflow push/pull · workspace clean
 ```
 
 The read and operate verbs are one client with two framings — the CLI for a shell, `mill mcp` for a session — exactly as `skift` and `skift mcp` are. `run` is the exception: it executes in the calling process and is local to the mill's host and account; a session elsewhere files a skift node instead.

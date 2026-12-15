@@ -65,6 +65,7 @@ func NewRootCommand(stdout, stderr io.Writer) *cobra.Command {
 "mill run" drives a single named node in the calling process.
 "mill restart" abandons a node's run and starts a new generation.
 "mill rerun" redoes a run from a step, keeping the generation and sessions.
+"mill sweep" ends this host's runs whose node skift has closed.
 "mill workspace" shows and cleans up the checkouts runs leave on this host.
 "mill image" builds the base image and lists and prunes image subvolumes.
 "mill workflow" pushes, pulls, shows, and lists workflow definitions.
@@ -93,6 +94,7 @@ run, "mill drain" stops a worker.
 		newRunCommand(),
 		newRestartCommand(),
 		newRerunCommand(),
+		newSweepCommand(),
 		newWorkflowCommand(),
 		newWorkspaceCommand(),
 		newImageCommand(),

@@ -79,7 +79,8 @@ A run listed here whose node skift has since closed — dropped, or completed
 by a person — does not stay: the worker's sweep fails it within a sweep
 interval (`--sweep-interval`, fifteen minutes by default) of noticing, and
 `history` then shows the `failed` event with the reason
-(`docs/ledger.md` §Sweep).
+(`docs/ledger.md` §Sweep). On a host with no worker it stays until someone
+runs `mill sweep` (§sweep).
 
 The header line names what the worker claims from: if a worker shares this
 process (`serve --work`), its own `--project` and `--label` filters; otherwise
@@ -842,6 +843,46 @@ implement, commit, clean-tree
 ```
 
 Needs the `operator` role.
+
+## sweep
+
+One pass of the worker's sweep, for a host that only runs `mill run`. It asks
+skift about the node of every live run this account left on this host and
+ends each run whose node was dropped or completed underneath it, the way a
+worker does at start and every `--sweep-interval` ([ledger.md](ledger.md)
+§Sweep). The workspace is destroyed, and a failed run's branch and pull
+request are closed with the forge credential this shell holds (§Forges).
+
+It does one thing to an open node's run as well: a run left `running` or
+`selecting` on a node nobody holds is moved to `stopped`, with a `stopped`
+finding, and the next claim resumes it.
+
+```
+$ mill sweep
+mill#18: run 01M23T3ZQA2ZE8MD2V9ZAEKPZA failed: node dropped underneath the run
+sweep: stranded 01M23T3ZQA2ZE8MD2V9ZAEKPZA: failed (mill#18 is dropped; the ledger's step was implement)
+sweep: 1 findings recorded
+```
+
+A run written to within the last lease TTL, fifteen minutes, is left for the
+process that may be driving it. A run whose node could not be read, or whose
+branch the forge could not be asked about, is a `failure` line and a non-zero
+exit. It is left as it was for the next sweep, and the rest are still swept:
+with no forge credential in this shell, a run that chose a workflow is not
+ended. A project with no `vcs_url` has no forge to ask, so its runs are ended
+and nothing is closed. Nothing schedules this: put it in a timer or a cron
+entry on a host that has no worker.
+
+It refuses while a worker on this host answers `--socket`, because two sweeps
+of the same runs would race. The worker says which host it is on and not which
+account, and it sweeps only its own account's runs. One running as another
+user therefore blocks this without sweeping for you; stop it first. Only a
+worker inside `mill serve --work` answers there; a separate `mill work`
+process is not seen, so stop that one before sweeping by hand.
+
+`--workspace`, `--workspace-dir`, `--sandbox-root`, `--forge` and `--config`
+find what the runs left, as they do for a worker. Needs the service's own
+role, as `mill run` does.
 
 ## workspace show
 

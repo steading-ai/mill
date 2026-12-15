@@ -1162,6 +1162,13 @@ Feature: Reconciliation on resume
     Then the run is failed and the forge is not touched
 
   @db
+  Scenario: A run whose branch the forge will not be asked about waits for a sweep that can close it
+    Given a run at step 2 whose lease was released, and its node dropped
+    When a sweep with no forge credential runs
+    Then the run is still stopped and the pass records a failure finding
+    And a later sweep with a credential fails the run and closes its branch
+
+  @db
   Scenario: A parked run whose node is open and blocked by its gate survives the sweep
     Given a run parked with its gate unanswered
     When the worker sweeps

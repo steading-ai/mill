@@ -2,12 +2,14 @@ package run
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	skiftv1 "github.com/steading-ai/skift/gen/skift/v1"
 
 	millv1 "github.com/steading-ai/mill/gen/mill/v1"
+	"github.com/steading-ai/mill/internal/forge"
 	"github.com/steading-ai/mill/internal/workspace/machine"
 )
 
@@ -150,7 +152,10 @@ func (r *Runner) sweepOne(ctx context.Context, report *machine.Report, summary *
 	if node.GetStatus() == skiftv1.Status_STATUS_OPEN {
 		return
 	}
-	action, err := r.reconcileClosed(ctx, run, node)
+	var action string
+	if err = r.forgeAnswers(ctx, run, node); err == nil {
+		action, err = r.reconcileClosed(ctx, run, node)
+	}
 	if err != nil {
 		report.Findings = append(report.Findings, machine.Finding{
 			Kind: machine.FindingFailure, Name: run.GetId(),
@@ -162,6 +167,30 @@ func (r *Runner) sweepOne(ctx context.Context, report *machine.Report, summary *
 		Kind: FindingStranded, Name: run.GetId(), Action: action,
 		Detail: fmt.Sprintf("%s is %s; the ledger's step was %s", run.GetNodeRef(), skiftStatus(node.GetStatus()), stepLabel(summary)),
 	})
+}
+
+// forgeAnswers is nil when the forge can be asked about a closed node's run
+// whose branch the reconciliation may have to close, or when there is none to
+// close. Failing a run is terminal and a forge that refuses the close
+// afterwards is only logged, so a pass holding no usable credential would
+// strand the branch; asking first leaves the run for the next one.
+func (r *Runner) forgeAnswers(ctx context.Context, run *millv1.Run, node *skiftv1.Node) error {
+	completed := node.GetStatus() == skiftv1.Status_STATUS_DONE && run.GetCompleteRequestId() != ""
+	if completed || run.GetWorkflowId() == "" {
+		return nil
+	}
+	repo, err := r.repositoryOf(ctx, run.GetNodeRef())
+	var noURL *forge.NoVCSURLError
+	if errors.As(err, &noURL) {
+		return nil
+	}
+	if err == nil && repo.Forge != nil {
+		_, err = repo.Forge.PR(ctx, run.GetBranch())
+	}
+	if err != nil && !errors.Is(err, forge.ErrNoPullRequest) {
+		return fmt.Errorf("asking the forge about %s: %w", run.GetBranch(), err)
+	}
+	return nil
 }
 
 // sweepOpenUnclaimed gives back the lease of a live run whose node skift

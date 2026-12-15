@@ -141,6 +141,7 @@ func applyRestartConfig(cmd *cobra.Command, opts *restartOptions) error {
 	}{
 		"workspace":     {&opts.run.workspace, config.Workspace},
 		"workspace-dir": {&opts.run.workspaceDir, config.WorkspaceDir},
+		"forge":         {&opts.run.forge, config.Forge},
 	} {
 		if setting.value != "" && unset(cmd, name) {
 			*setting.target = setting.value

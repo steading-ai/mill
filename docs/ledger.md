@@ -325,7 +325,7 @@ A graceful stop (`docs/architecture.md` §"Failure and stop", "Stop.") leaves ex
 
 Every way a run ends in §Resume happens inside a claim. A node skift has closed — dropped, or completed by someone other than the run — never enters the ready set again, so no claim ever comes to end the run it strands: the run stays live in the ledger, its workspace retained, its branch on the forge, for as long as the ledger exists. The host's reconciliation (`docs/sandbox.md` §Reconciliation) cannot help; it compares machines with live runs and never asks skift what became of a run's node. The sweep is that missing axis: the ledger reconciled against skift.
 
-The worker runs it before its first claim, ahead of the host's pass, and again at the top of its claim loop whenever `sweep-interval` has elapsed — a busy worker between runs, an idle one every `wait` — with no timer and no goroutine of its own. A second process sweeping the same ledger would race the live worker, which is why it is the worker's and not a unit's.
+The worker runs it before its first claim, ahead of the host's pass, and again at the top of its claim loop whenever `sweep-interval` has elapsed — a busy worker between runs, an idle one every `wait` — with no timer and no goroutine of its own. A second process sweeping the same ledger would race the live worker, which is why it is the worker's and not a unit's. A host that only runs `mill run` has no worker, so nothing there would ever sweep: `mill sweep` makes the same pass once, without the healing half, and refuses while a worker on the host answers the service's socket. That answer names the worker's host and not its account, and a worker sweeps only its own account's runs, so a worker running as another user keeps `mill sweep` from running without sweeping in its place.
 
 ```
 for run in store.Status(live):                     # selecting, running, waiting, parked, stopped
@@ -334,6 +334,8 @@ for run in store.Status(live):                     # selecting, running, waiting
     if run.updated_at > now - TTL: continue        # another process on this host may be mid-write; by age, never by "not in the ledger" (mill#49)
     node := skift.Node(run.node_ref)              # the reference is stored qualified; any project's client reads it
     error?             -> finding{failure}; continue
+    node closed, not by the run, and run.workflow_id != nil:
+        forge.PR(run.branch) cannot be asked?  -> finding{failure}; continue    # failing the run is terminal, and its branch would be left for good
     node.status open and !node.claimed and run.status in (running, selecting):
         store.AbortOpenStepRuns(run)
         store.ReleaseLease(run)                    # ledger says stopped; a claim resumes it
@@ -365,6 +367,8 @@ store.RecordReconciliation(findings)
 A finding is anything the probe or the reconciler actually did — filed, commented, or dropped — never a red branch a node already says is red, or a green one already dropped: an unchanged pass converges to nothing and records none of the three healing kinds.
 
 The open-and-unclaimed branch catches the fifth way a run is left holding no worker: the one where no heartbeat ever fails, because the worker that held the lease is simply gone and skift's own lease has already expired out from under it. `node.claimed` is skift's word that nobody has the node; the sweep presents the run's own stored `lease_id` to `AbortOpenStepRuns`/`ReleaseLease` rather than negotiating anything of its own, so if another worker's `SetLease` has already landed since the sweep read the node, the fence comparison refuses the write with no effect (Invariant 9) and the new worker's state is untouched.
+
+A run that chose a workflow may have a branch on the forge, so before either sweep, the worker's or `mill sweep`, fails one it asks the forge for that branch's pull request. Failing is terminal and a close the forge then refuses is only logged, so without the question a process holding no credential would leave the branch for good. A forge that cannot be asked is a `failure` finding and the run waits for the next sweep, for as long as that lasts. A project with no `vcs_url` has no forge to ask, and its run is failed with nothing closed.
 
 Two things make this safe to write under no lease. Skift refuses `drop_node` and a user's `complete_node` on a node with a live lease, so a run whose node is closed is provably unleased there: nothing is driving it. And the store's terminal write with no lease presented takes the row lock alone and nulls `lease_id` as it ends the run (Invariant 9's leaseless door, the one Abandon uses), so a worker that still believed it held the run is fenced on its next write. No skift write is made: a closed node is outside every ready set, nothing is held, and the ledger row with its `failed` event and the `reconciliations` row are the record. `mill run` on a closed node resolves its run the same way, through the same code, so the two cannot disagree; `mill restart` refuses a node that is not open, because a restart of one would open a run nothing can claim.
 

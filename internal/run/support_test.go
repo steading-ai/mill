@@ -660,6 +660,14 @@ func (f *fixtureForge) MergeCommit(_ context.Context, pr forge.PullRequest) (str
 
 var _ forge.Forge = (*fixtureForge)(nil)
 
+// refusingForge is the fixture's forge as a process with no credential for it
+// sees it: every read of a pull request is refused.
+type refusingForge struct{ *fixtureForge }
+
+func (refusingForge) PR(context.Context, string) (forge.PullRequest, error) {
+	return forge.PullRequest{}, errors.New("no credential for this repository")
+}
+
 // seedTarget commits one file directly onto the origin's default branch,
 // standing in for another run's PR merging into main while this one is still
 // in flight: the fact `merge`'s catch-up has to notice and act on.
