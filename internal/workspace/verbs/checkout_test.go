@@ -655,8 +655,10 @@ var _ = Describe("A checkout a session works in", Label("unit"), func() {
 
 		It("leaves alone a lock the session's own git took since", func(ctx context.Context) {
 			stopGiving(ctx)
-			Expect(os.Remove(in(".git/index.lock"))).To(Succeed())
-			write(in(".git/index.lock"), "")
+			// Made while the noted lock still exists: a file made after
+			// removing it can be handed the same inode number.
+			write(in(".git/theirs.lock"), "")
+			Expect(os.Rename(in(".git/theirs.lock"), in(".git/index.lock"))).To(Succeed())
 			_, err := v.Git().Commit(ctx, workspace.CommitRequest{Message: "worked"})
 			Expect(err).To(MatchError(ContainSubstring("index.lock")))
 			Expect(in(".git/index.lock")).To(BeAnExistingFile())
