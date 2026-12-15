@@ -211,6 +211,9 @@ func Forge(ctx context.Context, f forge.Forge, tokenSource, repositoryURL string
 // workspace directory this host cannot actually use for a run (wrong
 // filesystem, no exec permission) fails here too. The workspace is destroyed
 // before this returns either way.
+//
+// skiftSocket is empty when skift is reached by address. The dead paths are
+// checked all the same, and say nothing about who can reach the address.
 func SessionSockets(ctx context.Context, workspaceDir, socket, skiftSocket string) Result {
 	dir, err := os.MkdirTemp(workspaceDir, "doctor-isolation-*")
 	if err != nil {
@@ -278,6 +281,9 @@ func checkSessionEnv(env map[string]string, socket, skiftSocket string) Result {
 		if dialable(value) {
 			return fail("%s is %s, which answers a dial", name, value)
 		}
+	}
+	if skiftSocket == "" {
+		return pass("SKIFT_SOCKET and MILL_SOCKET are dead paths, not %s", socket)
 	}
 	return pass("SKIFT_SOCKET and MILL_SOCKET are dead paths, neither %s nor %s", skiftSocket, socket)
 }

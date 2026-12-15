@@ -17,11 +17,11 @@ import (
 )
 
 type restartOptions struct {
-	config      string
-	socket      string
-	skiftSocket string
-	project     string
-	reason      string
+	config  string
+	socket  string
+	skiftAt skiftTarget
+	project string
+	reason  string
 	// run carries what the workspace the restart destroys is found by: the
 	// backend, its roots, and the identity the checkout was made under.
 	run runOptions
@@ -70,9 +70,14 @@ decision; this is that decision.`,
 			if opts.run.identity == "" {
 				opts.run.identity = defaultIdentity()
 			}
+			client, err := opts.skiftAt.dial(opts.project, skift.WithAgentRef(worker))
+			if err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "restarting on skift at %s\n", opts.skiftAt)
 			runner := run.New(run.Options{
 				Store: storeClient(opts.socket),
-				Skift: skift.Dial(opts.skiftSocket, opts.project, skift.WithAgentRef(worker)),
+				Skift: client,
 				// Attach-only: a restart destroys the workspace the run left
 				// behind and must never clone or boot one in order to
 				// delete it.
@@ -89,7 +94,7 @@ decision; this is that decision.`,
 	f := cmd.Flags()
 	f.StringVar(&opts.config, "config", defaultConfigPath(), "path of the configuration file, for the workspace backend and its roots (default: $"+configEnv+", else $XDG_CONFIG_HOME/mill/config.yaml, else /etc/mill/config.yaml)")
 	f.StringVar(&opts.socket, "socket", defaultSocketPath(), "path of the service's unix socket (default: $"+socketEnv+")")
-	f.StringVar(&opts.skiftSocket, "skift-socket", envOr(skiftSocketEnv, defaultSkiftSocket), "path of skift's unix socket (default: $"+skiftSocketEnv+")")
+	opts.skiftAt.bind(f)
 	f.StringVar(&opts.project, "project", os.Getenv(skiftProjectEnv), "skift project a bare #7 reference resolves in (default: $"+skiftProjectEnv+")")
 	f.StringVar(&opts.run.workspaceDir, "workspace-dir", defaultWorkspaceDir(), "directory run workspaces live under")
 	f.StringVar(&opts.run.workspace, "workspace", string(workspace.KindLocal), workspaceUsage)

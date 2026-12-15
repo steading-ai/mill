@@ -163,7 +163,7 @@ model_credential_minted: 2026-09-01
 		Expect(opts.run.ttl).To(Equal(time.Hour))
 		Expect(opts.run.interval).To(Equal(10 * time.Minute))
 		Expect(opts.run.workflow).To(Equal("feature"))
-		Expect(opts.run.skiftSocket).To(Equal("/run/skift/other.sock"))
+		Expect(opts.run.skiftAt.socket).To(Equal("/run/skift/other.sock"))
 		// The environment mode is what a deployment sets and the one
 		// setting a unit must not forget; the file says it the way the
 		// deployment does.

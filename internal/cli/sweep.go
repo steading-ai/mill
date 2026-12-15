@@ -49,7 +49,7 @@ want of a credential say, is left for a sweep that can close it.`,
 	f := cmd.Flags()
 	f.StringVar(&opts.config, "config", defaultConfigPath(), "path of the configuration file, for the workspace backend and its roots (default: $"+configEnv+", else $XDG_CONFIG_HOME/mill/config.yaml, else /etc/mill/config.yaml)")
 	f.StringVar(&opts.socket, "socket", defaultSocketPath(), "path of the service's unix socket (default: $"+socketEnv+")")
-	f.StringVar(&opts.skiftSocket, "skift-socket", envOr(skiftSocketEnv, defaultSkiftSocket), "path of skift's unix socket (default: $"+skiftSocketEnv+")")
+	opts.skiftAt.bind(f)
 	f.StringVar(&opts.run.forge, "forge", "", forgeUsage)
 	f.StringVar(&opts.run.workspaceDir, "workspace-dir", defaultWorkspaceDir(), "directory run workspaces live under")
 	f.StringVar(&opts.run.workspace, "workspace", string(workspace.KindLocal), workspaceUsage)
@@ -65,9 +65,6 @@ func runSweep(cmd *cobra.Command, opts restartOptions) error {
 	if err != nil {
 		return fmt.Errorf("mill sweep: --workspace: %w", err)
 	}
-	if err := refuseBesideWorker(cmd.Context(), opts.socket); err != nil {
-		return err
-	}
 	worker, err := workerRef()
 	if err != nil {
 		return err
@@ -75,10 +72,18 @@ func runSweep(cmd *cobra.Command, opts restartOptions) error {
 	if opts.run.identity == "" {
 		opts.run.identity = defaultIdentity()
 	}
+	client, err := opts.skiftAt.dial("", skift.WithAgentRef(worker))
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "sweeping against skift at %s\n", opts.skiftAt)
+	if err := refuseBesideWorker(cmd.Context(), opts.socket); err != nil {
+		return err
+	}
 	out := cmd.OutOrStdout()
 	runner := run.New(run.Options{
 		Store:        storeClient(opts.socket),
-		Skift:        skift.Dial(opts.skiftSocket, "", skift.WithAgentRef(worker)),
+		Skift:        client,
 		Attach:       attachOnlyWorkspaces(kind, opts.run, redact.New()),
 		Repositories: repositories(opts.run),
 		WorkerRef:    worker,

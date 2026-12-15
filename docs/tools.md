@@ -268,9 +268,12 @@ millcli#1 run 01M20W6CBS8NX5QRG9XPYTD21P is waiting
   waiting   a human to answer gate millcli#2
 ```
 
-Resolving the gate's reference and title needs skift: `--skift-socket` and
-`--project`, or `$SKIFT_SOCKET` and `$SKIFT_PROJECT`. Without them the gate's id is
-printed and nothing else is lost.
+Resolving the gate's reference and title needs skift: `--skift-socket` (or
+`--skift-address`) and `--project`, or `$SKIFT_SOCKET` (or `$SKIFT_ADDRESS`) and
+`$SKIFT_PROJECT`. Without them, or when skift does not answer within five
+seconds, the gate's id is printed and nothing else is lost. Settings that name
+two skifts are different: `explain` refuses to run until one is dropped
+(§Configuration).
 
 ## logs
 
@@ -591,13 +594,13 @@ pass  workflows  feature: store matches disk at 6415ee6fe810
 |---|---|
 | `socket` | `mill serve` answers on its unix socket, and which version |
 | `schema` | The database is migrated to the schema this binary carries |
-| `skift` | Skift answers, and this account resolves to a principal that may read the project |
+| `skift` | Skift answers, and this account resolves to a principal that may read the project. The line names what was dialled, the socket or the address. A skift that does not answer fails with the cause and what to do: over a socket, check that skift runs and that the path is right; over an address, check the address, that `tailscale status` shows the host and that the tailnet's access rules let this machine through. One that answers with an error gets no connection advice: `unauthenticated` says to have this account, or over an address this machine's tailnet node, bound to a principal; `not_found` and `permission_denied` say to check `--project`; anything else points at skift's log |
 | `sidecar` | The harness sidecar starts, parses one frame, and answers |
 | `signing` | The commit signing key exists and some project's `allowed_signers` names it — a checkout's, or the project's repository directly when no checkout exists yet |
 | `forge` | The forge accepts the credential the mill holds — the credential store's `forge-token`, else `$MILL_FORGE_TOKEN` (§Forges) — through the adapter a run would deliver with. The line names where the credential came from. On GitHub it names the account the token authenticates as, and a token that has expired, or lacks one of the permissions §Forges lists, fails naming the credential and what it lacks. A `forge` setting that names no adapter fails here too |
 | `notify` | The configured notify command runs and accepts a probe notice |
 | `workspace` | Which workspace backend a run works in, and for `machine` whether the sandbox root is btrfs |
-| `isolation` | A session's own tools never see the production skift or mill socket: a throwaway workspace is attached and its environment checked for `SKIFT_SOCKET`/`MILL_SOCKET` naming a dead path, not the socket this host actually serves (docs/sandbox.md §Credentials) |
+| `isolation` | A session's own tools never see the production skift or mill socket: a throwaway workspace is attached and its environment checked for `SKIFT_SOCKET`/`MILL_SOCKET` naming a dead path, not the socket this host actually serves (docs/sandbox.md §Credentials). When skift is reached by address the probe still checks those two paths, and is marked `warn`: it does not check whether a session can reach the address |
 | `space` | For `machine`, free space on the sandbox volume against the eviction watermarks (`cache-high-watermark`, `cache-low-watermark`): pass above the low one, warn between, fail below the high one — eviction runs at every promotion and the host is short of space |
 | `activity` | The frames and twins held under `--log-dir`: the count of each, their bytes, the oldest one's age, and the retention policy in force for `--project` (`retention`, `retention-projects`; docs/activity.md §Lifecycle "Retention"). A host with no `--log-dir` configured reports one line saying so |
 | `gateway` | The credential gateway's upstream answers one token count through it with the configured credential, and the credential's age against `model_credential_minted` |
@@ -621,7 +624,7 @@ Either way the reported line does not say which path answered it: the two
 are meant to agree, since the RPC runs the same checks below in the worker's
 own process.
 
-The probes take the worker's own flags for what they check — `--skift-socket`
+The probes take the worker's own flags for what they check — `--skift-socket` or `--skift-address`
 and `--project` for skift, `--sidecar` and `--env-mode` for the sidecar,
 `--workspace-dir`, `--identity` and `--name` for the signing key, `--project`
 and `--forge` for the forge — the repository is the skift project's
@@ -633,8 +636,9 @@ there and nowhere else: `sidecar`, `env_mode` and `workspace-dir`, so a
 packaged host's installed sidecar and state directory are what is probed;
 `workspace` and `sandbox-root`; `notify_command`; and the gateway's. The
 sockets resolve as they do for every face — `--socket` and
-`--skift-socket`, then `$MILL_SOCKET` and `$SKIFT_SOCKET`, then the file's
-`socket` and `skift-socket`, then the default — so a host whose file names
+`--skift-socket` (or `--skift-address`), then `$MILL_SOCKET` and `$SKIFT_SOCKET`
+(or `$SKIFT_ADDRESS`), then the file's `socket` and `skift-socket` (or
+`skift-address`), then the default — so a host whose file names
 the paths is probed with no flag and no variable. `--project` resolves the
 same way — the flag, then `$SKIFT_PROJECT`, then the file's `project` (its
 first entry, when the file names more than one) — so a host whose file
@@ -880,8 +884,11 @@ user therefore blocks this without sweeping for you; stop it first. Only a
 worker inside `mill serve --work` answers there; a separate `mill work`
 process is not seen, so stop that one before sweeping by hand.
 
-`--workspace`, `--workspace-dir`, `--sandbox-root`, `--forge` and `--config`
-find what the runs left, as they do for a worker. Needs the service's own
+It prints the skift it asks on stderr first, the one `--skift-socket` or
+`--skift-address` names (§Configuration), since a node read from the wrong
+skift would decide the wrong run. `--workspace`, `--workspace-dir`,
+`--sandbox-root`, `--forge` and `--config` find what the runs left, as they do
+for a worker. Needs the service's own
 role, as `mill run` does.
 
 ## workspace show
@@ -1125,7 +1132,7 @@ purpose: a deployment that sets `MILL_SOCKET` on a unit or a plugin
 registration keeps reaching the service it named whatever a file on the host
 says, while a host whose file names the paths — a Mac reaching a daemon
 through forwarded sockets — needs no variable at all. The table below shows
-the two keys under `run` for that reason; the commands it does not have a
+the keys under `run` for that reason; the commands it does not have a
 column for honour them the same way.
 
 The table is hand-kept, and a spec in `internal/cli` renders the same table
@@ -1136,6 +1143,7 @@ flag added or removed without this table changing is a failing spec.
 |---|---|---|---|
 | `socket` | yes | yes | yes |
 | `skift-socket` | yes | yes | yes |
+| `skift-address` | yes | yes | yes |
 | `project` | | yes | yes |
 | `label` | | yes | yes |
 | `concurrency` | | yes | yes |
@@ -1196,6 +1204,58 @@ turned on by `--work` and only by it. `model_credential_minted` is read by
 read the file for their own keys — `doctor`, `cache` and `image` for the
 sandbox and cache settings, `mcp` for the credential's age — and are outside
 this table.
+
+**skift is reached by a socket or by an address.** A skift on another host,
+over a tailnet, is reached at an `http` or `https` URL, set with
+`--skift-address`, `$SKIFT_ADDRESS` or the file's `skift-address`. The
+variable is the one skift's own CLI reads; its flag is `--address` and its
+file's key `address`. Mill sends no credential over it: skift identifies a
+remote caller by its tailnet node, so that node must be bound to a principal
+on the skift it reaches. Mill prints the address it uses, so one carrying a
+username, a password, a path, a query or a fragment is refused, and the
+refusal does not repeat it. The socket and the address are one setting spelled
+two ways, so the same four rungs settle them: whichever is set at the higher
+rung wins and the other is ignored.
+
+Two pairs are refused instead, with an error that names both, because
+guessing wrong would claim from another backlog:
+
+- **Both at the same rung.**
+- **`$SKIFT_ADDRESS` over the file's `skift-socket`.** skift's own CLI reads
+  that variable, so a shell may export it for `skift` on a host whose file
+  pins mill to a socket. Versions of mill before `skift-address` ignored it.
+
+A flag settles either one. An empty flag unsets its setting, the variable and
+the file's key included: `--skift-address=` ignores `$SKIFT_ADDRESS`, and
+`--skift-socket=` leaves the address, or the default socket when there is none.
+
+Every command that dials skift refuses: `run`, `work`, `serve --work`,
+`restart`, `sweep`, `explain`, `doctor` and `mcp`, which exits before it serves a tool.
+
+skift's own CLI settles them differently: there an address from any source
+beats a socket from any other, an explicit `--socket` included
+([steading-ai/skift#199](https://github.com/steading-ai/skift/issues/199)).
+The same environment can therefore take `skift` to the address and leave mill
+refusing.
+
+| Socket set at | Address set at | Dials |
+|---|---|---|
+| the default | nowhere | the default socket |
+| flag, variable or file | nowhere | the socket |
+| the default | flag, variable or file | the address |
+| flag | variable or file | the socket |
+| variable | file | the socket |
+| file | flag | the address |
+| file | variable | refused, naming both |
+| variable | flag | the address |
+| flag, variable or file | the same rung | refused, naming both |
+
+`run`, `work` and `serve --work` log the skift they resolved before they claim
+anything (`claiming from skift`), and `restart` names it too. A bare `serve`
+and `mcp --describe` never dial skift, so they neither resolve nor refuse these
+settings.
+
+`internal/cli/sockets_internal_test.go` holds this table as specs.
 
 `workflows-root` is a directory of workflow subdirectories — each a
 `workflow.yaml` beside a `skills/` directory, the same shape `mill workflow

@@ -21,9 +21,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -81,6 +84,24 @@ func Dial(socket, project string, opts ...Option) *Client {
 		},
 	}}
 	return New(client, socketURL, project, opts...)
+}
+
+// DialAddress builds a client over an http or https address, which is how a
+// skift on another host is reached over a tailnet. It sends no credential:
+// skift identifies a remote caller by its tailnet node, so what the address
+// can claim is the node's principal's to decide. The address is checked here,
+// before any call, so a typo is refused once rather than as a failed dial. It
+// is printed wherever mill says which skift it uses, so it may name a host
+// and port and nothing else, and the refusal never repeats it: what does not
+// parse may still hold a password, and url.Parse's own error quotes it.
+func DialAddress(address, project string, opts ...Option) (*Client, error) {
+	u, err := url.Parse(address)
+	if err != nil || strings.ContainsAny(address, "@?#") || (u.Scheme != "http" && u.Scheme != "https") ||
+		u.Host == "" || strings.Trim(u.Path, "/") != "" {
+		return nil, errors.New("skift address must be an http or https URL with a host, an optional port and nothing else " +
+			"(no username, password, path, query or fragment), such as http://skift.<tailnet>.ts.net")
+	}
+	return New(&http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}, u.Scheme+"://"+u.Host, project, opts...), nil
 }
 
 // New builds a client over an HTTP client and base URL of the caller's
