@@ -430,6 +430,20 @@ func (c *Client) PR(ctx context.Context, branch string) (forge.PullRequest, erro
 	return found[0].mapped(squash), nil
 }
 
+// PRByNumber is the pull request with that number, whatever its branch holds
+// now.
+func (c *Client) PRByNumber(ctx context.Context, number int) (forge.PullRequest, error) {
+	repository, err := c.repository(ctx)
+	if err != nil {
+		return forge.PullRequest{}, err
+	}
+	found, err := c.pull(ctx, number)
+	if err != nil {
+		return forge.PullRequest{}, err
+	}
+	return found.mapped(repository.mergeMethod() == "squash"), nil
+}
+
 // checkRuns is GitHub's answer for a commit's check runs.
 type checkRuns struct {
 	Total int `json:"total_count"`

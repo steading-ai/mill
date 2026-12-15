@@ -59,7 +59,9 @@ const (
 	// WAITING; distinguished so status can say why.
 	RunStatus_RUN_STATUS_PARKED RunStatus = 4
 	// RUN_STATUS_DONE means the terminal step closed with evidence and the
-	// completing patch was accepted by skift.
+	// completing patch was accepted by skift, or the node was closed outside
+	// the run after the run's pull request merged. Only the first sets
+	// complete_request_id.
 	RunStatus_RUN_STATUS_DONE RunStatus = 5
 	// RUN_STATUS_FAILED means a gate was denied, or the node was dropped
 	// underneath the run. Terminal.

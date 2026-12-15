@@ -505,6 +505,15 @@ type fixtureForge struct {
 	// cleared — a forge that refuses to delete the branch, without a real
 	// forge to script it through.
 	deleteBranchErr error
+	// prErr, when set, is what PR and PRByNumber answer: a forge that cannot
+	// be asked.
+	prErr error
+	// newest, when set, is a pull request someone else has on the run's
+	// branch, and what PR answers for it, as a real forge does for one that
+	// is open or was touched last. pr is still there under its own number.
+	newest forge.PullRequest
+	// closed is the number of every pull request ClosePR was asked to close.
+	closed []int
 }
 
 // mergeCalls is how many times the forge was asked to merge the pull
@@ -547,6 +556,12 @@ func (f *fixtureForge) OpenPR(_ context.Context, request forge.OpenPRRequest) (f
 func (f *fixtureForge) PR(_ context.Context, branch string) (forge.PullRequest, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.prErr != nil {
+		return forge.PullRequest{}, f.prErr
+	}
+	if f.newest.Number != 0 {
+		return f.newest, nil
+	}
 	if f.pr.URL == "" {
 		f.pr = forge.PullRequest{
 			Number: 1, URL: "https://forge.test/mill/merge_requests/1",
@@ -557,6 +572,20 @@ func (f *fixtureForge) PR(_ context.Context, branch string) (forge.PullRequest, 
 		f.pr.HeadSHA = f.headSHA
 	}
 	return f.pr, nil
+}
+
+func (f *fixtureForge) PRByNumber(_ context.Context, number int) (forge.PullRequest, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.prErr != nil {
+		return forge.PullRequest{}, f.prErr
+	}
+	for _, pr := range []forge.PullRequest{f.pr, f.newest} {
+		if pr.Number == number {
+			return pr, nil
+		}
+	}
+	return forge.PullRequest{}, fmt.Errorf("fixtureForge: no pull request numbered %d", number)
 }
 
 // setHead is a commit landing on the branch becoming this forge's idea of
@@ -632,7 +661,10 @@ func (f *fixtureForge) Merge(_ context.Context, pr forge.PullRequest) (forge.Pul
 func (f *fixtureForge) ClosePR(_ context.Context, pr forge.PullRequest, comment string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.pr.State = "closed"
+	if pr.Number == f.pr.Number {
+		f.pr.State = "closed"
+	}
+	f.closed = append(f.closed, pr.Number)
 	f.comments = append(f.comments, comment)
 	return nil
 }

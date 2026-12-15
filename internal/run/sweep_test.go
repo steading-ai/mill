@@ -2,6 +2,8 @@ package run_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"connectrpc.com/connect"
@@ -11,6 +13,7 @@ import (
 	skiftv1 "github.com/steading-ai/skift/gen/skift/v1"
 
 	millv1 "github.com/steading-ai/mill/gen/mill/v1"
+	"github.com/steading-ai/mill/internal/forge"
 	"github.com/steading-ai/mill/internal/harness/fake"
 	"github.com/steading-ai/mill/internal/run"
 	"github.com/steading-ai/mill/internal/testsupport"
@@ -211,6 +214,157 @@ var _ = Describe("The stranded-run sweep", Label(testsupport.DBLabel), func() {
 		Expect(f.failReason(ctx)).To(HavePrefix("node completed outside the run"))
 		Expect(stranded(report)).To(HaveLen(1))
 		Expect(stranded(report)[0].Action).To(Equal("failed"))
+	})
+
+	// parkedAtMerge drives the node through its pull request and into the
+	// circuit breaker at the merge, which red checks keep refusing.
+	parkedAtMerge := func() {
+		GinkgoHelper()
+		f.forge.checksAt = forge.Failed
+		f.script(f.quickFixScripts()...)
+		Expect(f.runner().Execute(ctx, f.nodeRef)).To(Succeed())
+		Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_PARKED))
+		Expect(evidenceOf(f.inspect(ctx), "pr").GetUrl()).To(Equal(f.forge.pr.URL))
+	}
+
+	// Scenario: A run whose pull request merged outside it is done
+	//   Given a run parked at its merge, whose pull request a person merged
+	//   And its node dropped
+	//   When the worker sweeps
+	//   Then the run is done, its workspace destroyed, and its branch and pull request left alone
+	It("A run whose pull request merged outside it is done", func() {
+		By("given a run parked at its merge, whose pull request a person merged, and its node dropped")
+		parkedAtMerge()
+		first := f.runOf(ctx)
+		f.forge.pr.State = "merged"
+		f.drop(ctx, f.nodeRef)
+
+		By("when the worker sweeps")
+		report := sweep()
+
+		By("then the run is done and its workspace destroyed")
+		after := f.inspectRun(ctx, first.GetId()).GetSummary()
+		Expect(after.GetRun().GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_DONE))
+		Expect(after.GetRun().GetCompleteRequestId()).To(BeEmpty(), "the mill did not complete the node")
+		Expect(after.GetWorkspace().GetState()).To(Equal(millv1.WorkspaceState_WORKSPACE_STATE_DESTROYED))
+		Expect(stranded(report)).To(HaveLen(1))
+		Expect(stranded(report)[0].Action).To(Equal("done"))
+
+		By("and its branch and pull request are left alone")
+		Expect(f.forge.branchesDeleted()).To(BeEmpty())
+		Expect(f.forge.closingComments()).To(BeEmpty())
+	})
+
+	// onTheBranch is another pull request from the run's branch, which the
+	// forge answers with when it is asked about the branch.
+	onTheBranch := func(number int, state string) forge.PullRequest {
+		pr := f.forge.pr
+		pr.Number, pr.State = number, state
+		pr.URL = fmt.Sprintf("https://forge.test/mill/merge_requests/%d", number)
+		return pr
+	}
+
+	// Scenario: A later pull request from the branch of a merged one is left alone
+	//   Given a run parked at its merge, whose pull request a person merged
+	//   And a pull request a person opened since from the same branch
+	//   And its node dropped
+	//   When the worker sweeps
+	//   Then the run is done, and the later pull request and the branch are left alone
+	It("A later pull request from the branch of a merged one is left alone", func() {
+		parkedAtMerge()
+		first := f.runOf(ctx)
+		f.forge.pr.State = "merged"
+		f.forge.newest = onTheBranch(2, "open")
+		f.drop(ctx, f.nodeRef)
+
+		report := sweep()
+
+		Expect(f.forge.closed).To(BeEmpty(), "the later pull request is a person's")
+		Expect(f.forge.branchesDeleted()).To(BeEmpty())
+		Expect(f.inspectRun(ctx, first.GetId()).GetSummary().GetRun().GetStatus()).
+			To(Equal(millv1.RunStatus_RUN_STATUS_DONE))
+		Expect(stranded(report)).To(HaveLen(1))
+		Expect(stranded(report)[0].Action).To(Equal("done"))
+	})
+
+	// Scenario: An older pull request touched since does not hide the merged one
+	//   Given a run parked at its merge, whose pull request a person merged
+	//   And an older closed pull request from the same branch, touched since
+	//   And its node dropped
+	//   When the worker sweeps
+	//   Then the run is done and the branch is left alone
+	It("An older pull request touched since does not hide the merged one", func() {
+		parkedAtMerge()
+		first := f.runOf(ctx)
+		f.forge.pr.State = "merged"
+		f.forge.newest = onTheBranch(99, "closed")
+		f.drop(ctx, f.nodeRef)
+
+		sweep()
+
+		Expect(f.forge.branchesDeleted()).To(BeEmpty())
+		Expect(f.inspectRun(ctx, first.GetId()).GetSummary().GetRun().GetStatus()).
+			To(Equal(millv1.RunStatus_RUN_STATUS_DONE))
+	})
+
+	// Scenario: A merged pull request the run did not open does not make it done
+	//   Given a run parked at its merge, whose own pull request was closed
+	//   And a merged pull request from the same branch that is another generation's
+	//   And its node dropped
+	//   When the worker sweeps
+	//   Then the run is failed with the drop as the reason
+	It("A merged pull request the run did not open does not make it done", func() {
+		parkedAtMerge()
+		first := f.runOf(ctx)
+		f.forge.pr.State = "closed"
+		f.forge.newest = onTheBranch(99, "merged")
+		f.drop(ctx, f.nodeRef)
+
+		sweep()
+
+		Expect(f.inspectRun(ctx, first.GetId()).GetSummary().GetRun().GetStatus()).
+			To(Equal(millv1.RunStatus_RUN_STATUS_FAILED))
+		Expect(f.failReason(ctx)).To(HavePrefix("node dropped underneath the run"))
+	})
+
+	// Scenario: A pull request number that is another branch's decides nothing
+	//   Given a run parked at its merge whose node was dropped
+	//   And a project since pointed at a repository where that number is another branch's merged pull request
+	//   When the worker sweeps
+	//   Then the run is still parked and the pass records a failure finding
+	It("A pull request number that is another branch's decides nothing", func() {
+		parkedAtMerge()
+		first := f.runOf(ctx)
+		f.forge.pr.State = "merged"
+		f.forge.pr.Branch = "someone/else"
+		f.drop(ctx, f.nodeRef)
+
+		report := sweep()
+
+		Expect(f.inspectRun(ctx, first.GetId()).GetSummary().GetRun().GetStatus()).
+			To(Equal(millv1.RunStatus_RUN_STATUS_PARKED))
+		Expect(report.Of(machine.FindingFailure)).To(HaveLen(1))
+		Expect(f.forge.branchesDeleted()).To(BeEmpty())
+	})
+
+	// Scenario: A forge that cannot say whether the pull request merged leaves the run for the next sweep
+	//   Given a run parked at its merge whose node was dropped
+	//   And a forge that cannot be asked
+	//   When the worker sweeps
+	//   Then the run is still parked and the pass records a failure finding
+	It("A forge that cannot say whether the pull request merged leaves the run for the next sweep", func() {
+		parkedAtMerge()
+		first := f.runOf(ctx)
+		f.drop(ctx, f.nodeRef)
+		f.forge.prErr = errors.New("the forge is down")
+
+		report := sweep()
+
+		Expect(f.inspectRun(ctx, first.GetId()).GetSummary().GetRun().GetStatus()).
+			To(Equal(millv1.RunStatus_RUN_STATUS_PARKED))
+		Expect(stranded(report)).To(BeEmpty())
+		Expect(report.Of(machine.FindingFailure)).To(HaveLen(1))
+		Expect(report.Of(machine.FindingFailure)[0].Detail).To(ContainSubstring("the forge is down"))
 	})
 
 	// Scenario: A completion the store missed is caught up

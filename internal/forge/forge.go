@@ -41,6 +41,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -216,6 +217,24 @@ func (p PullRequest) Open() bool { return p.State == "open" }
 // Merged reports whether it has landed.
 func (p PullRequest) Merged() bool { return p.State == "merged" }
 
+// PRNumber is the number at the end of a pull request's web URL, as `url`
+// evidence records it: GitHub's `/owner/name/pull/7`, and GitLab's
+// `/group/subgroup/name/-/merge_requests/7` however deep the groups go.
+func PRNumber(raw string) (int, error) {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return 0, fmt.Errorf("forge: %q is not a pull request URL: %w", raw, err)
+	}
+	parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+	if len(parts) >= 2 {
+		kind, last := parts[len(parts)-2], parts[len(parts)-1]
+		if number, err := strconv.Atoi(last); err == nil && number > 0 && (kind == "pull" || kind == "merge_requests") {
+			return number, nil
+		}
+	}
+	return 0, fmt.Errorf("forge: %q is not a pull request URL", raw)
+}
+
 // Credential is a forge credential as one request holds it. It is minted
 // against a live step token, used for that request, and dropped; nothing
 // writes it to disk and nothing puts it in a URL.
@@ -333,6 +352,10 @@ type Forge interface {
 	// none. A merged one is still found, because the merge commit is read
 	// through it after the branch is gone.
 	PR(ctx context.Context, branch string) (PullRequest, error)
+	// PRByNumber is the one pull request with that number, in whatever state
+	// it is in. [Forge.PR] answers for a branch, which another pull request
+	// can have taken over since; this answers for one a run recorded.
+	PRByNumber(ctx context.Context, number int) (PullRequest, error)
 	// Checks is what the forge's checks say about a commit.
 	Checks(ctx context.Context, sha string) (Status, error)
 	// DefaultHead is the repository's default branch and its current head

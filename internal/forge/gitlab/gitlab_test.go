@@ -457,6 +457,25 @@ var _ = Describe("The GitLab forge adapter", Label("unit"), func() {
 				"the head is read once, from the merge request, and mergeability once more before merging")
 		})
 
+		It("reads one merge request by number, without asking about its branch", func(ctx context.Context) {
+			api.on(http.MethodGet, escaped+"/merge_requests", http.StatusOK, "merge_requests_open.json")
+			api.on(http.MethodGet, escaped+"/merge_requests/8", http.StatusOK, "merge_request_merged.json")
+
+			pr, err := client.PRByNumber(ctx, 8)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(pr.Merged()).To(BeTrue())
+			Expect(pr.Branch).To(Equal(branch))
+			Expect(api.count(http.MethodGet, escaped+"/merge_requests")).To(Equal(1), "the one read, and no listing")
+		})
+
+		It("says a fast-forwarded merge request merged, though GitLab names no merge commit", func(ctx context.Context) {
+			api.on(http.MethodGet, escaped+"/merge_requests/7", http.StatusOK, "merge_request_fast_forward.json")
+
+			pr, err := client.PRByNumber(ctx, 7)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(pr.Merged()).To(BeTrue())
+		})
+
 		It("refuses to read a merge commit before the merge", func(ctx context.Context) {
 			api.on(http.MethodGet, escaped+"/merge_requests/7", http.StatusOK, "merge_request_opened.json")
 

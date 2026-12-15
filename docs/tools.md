@@ -76,10 +76,11 @@ has cost, and the gate a waiting one is blocked on. With no `--status`
 filter this is every run that has not ended.
 
 A run listed here whose node skift has since closed — dropped, or completed
-by a person — does not stay: the worker's sweep fails it within a sweep
-interval (`--sweep-interval`, fifteen minutes by default) of noticing, and
-`history` then shows the `failed` event with the reason
-(`docs/ledger.md` §Sweep).
+by a person — does not stay: the worker's sweep ends it within a sweep
+interval (`--sweep-interval`, fifteen minutes by default) of noticing. It is
+`done` when the run's own pull request merged, and otherwise `failed`, with
+the reason on the event `history` shows. It does stay while the forge cannot
+say which (`docs/ledger.md` §Sweep).
 
 The header line names what the worker claims from: if a worker shares this
 process (`serve --work`), its own `--project` and `--label` filters; otherwise
@@ -355,7 +356,8 @@ worker. The record of a run that has already ended, when `inspect` has been
 superseded by later attempts. A run the sweep ended carries a `failed`
 event whose `reason` says why — `node dropped underneath the run`, or
 `node completed outside the run` — or a `done` one when the node's
-completion was the run's own and the store had missed it.
+completion was the run's own and the store had missed it, or when the run's
+pull request was merged by hand.
 
 ```
 $ mill history millcli#1

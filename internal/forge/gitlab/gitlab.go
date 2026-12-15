@@ -399,6 +399,16 @@ func (c *Client) PR(ctx context.Context, branch string) (forge.PullRequest, erro
 	return found[0].pullRequest(), nil
 }
 
+// PRByNumber is the merge request with that `iid`, whatever its branch holds
+// now.
+func (c *Client) PRByNumber(ctx context.Context, number int) (forge.PullRequest, error) {
+	var found mergeRequest
+	if err := c.call(ctx, http.MethodGet, c.path("merge_requests", strconv.Itoa(number)), nil, nil, &found); err != nil {
+		return forge.PullRequest{}, err
+	}
+	return found.pullRequest(), nil
+}
+
 // Checks is what GitLab's pipelines say about a commit.
 //
 // A project with no `.gitlab-ci.yml` has no pipelines for any commit, which

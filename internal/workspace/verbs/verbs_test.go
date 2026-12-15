@@ -285,6 +285,10 @@ func (f *catchUpForge) PR(context.Context, string) (forge.PullRequest, error) {
 	return forge.PullRequest{}, errors.New("catchUpForge: PR is not catch-up's to call")
 }
 
+func (f *catchUpForge) PRByNumber(context.Context, int) (forge.PullRequest, error) {
+	return forge.PullRequest{}, errors.New("catchUpForge: PRByNumber is not catch-up's to call")
+}
+
 func (f *catchUpForge) Checks(context.Context, string) (forge.Status, error) {
 	return "", errors.New("catchUpForge: Checks is not catch-up's to call")
 }
