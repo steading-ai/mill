@@ -487,3 +487,89 @@ code this node ships, not the SDK's raw JSON — showed:
 No surprise turned up: the fake harness's `streamEvent` helpers, and the
 `sidecar/streaming_test.go` specs built against them, already matched what
 the real SDK sent.
+
+## Q7 — A Start that dies before its first event, started again (2026-12-14)
+
+mill#90. The worker sends `Start` until the ledger's `session_started` says
+otherwise, and that is written on the session's first event
+(`docs/ledger.md` §`step_runs`). A first turn whose only request failed
+emits no event, so the retry sends `Start` again with the same deterministic
+id. A trial run did exactly that and every retry was refused with "Session
+ID already in use". The question is the SDK's exact answer to the second
+`Start`, and whether `Resume` recovers an id whose first turn produced
+nothing.
+
+| | |
+|---|---|
+| SDK | `@anthropic-ai/claude-agent-sdk` **0.3.303**, the version the repository pins today |
+| CLI it spawns | **2.1.303** (commit `07df2aed`, built 2026-10-18), from the SDK's `manifest.json` |
+| Runner | `tsx` 4.23.13, Node 24.22.1 under `mise exec` |
+| Credentials | an OAuth token in `CLAUDE_CODE_OAUTH_TOKEN`, read from a file by a wrapper script |
+| Host | Linux (an OrbStack VM), `cwd` = a fresh mill checkout at `3e78910` |
+
+**Script** `spikes/sdk/session-start-collision.ts`. Each phase is its own
+process, as in Q1. Two ways to die early, each on a fresh id, then the same
+two phases after each:
+
+- `init-abort`: `sessionId: id`, `abortController.abort()` on the first message the iterator yields
+- `api-fail`: `sessionId: id`, with `ANTHROPIC_BASE_URL=http://127.0.0.1:9` so the first request gets connection refused
+- `start-again`: `sessionId: id` again, real API
+- `resume`: `resume: id`, real API, asking for a codeword only the first prompt carried
+
+and last, `resume` of an id no process ever created.
+
+**Observed**
+
+```
+--- api-fail b76ce51c-… ---
+{"event":"assistant","content":"[{\"type\":\"text\",\"text\":\"API Error: Connection refused — … (ECONNREFUSED)\"}]","error":"server_error"}
+{"event":"result","subtype":"success","is_error":true,"api_error_status":null,"result":"API Error: Connection refused — …"}
+{"event":"iterator threw","message":"Claude Code returned an error result: API Error: Connection refused — …","messages":["system:init","assistant","result:success"]}
+transcript: exists, 21 lines: queue-operation ×2, user "Remember this codeword: QUINCE-31…", attachments, api-request, assistant "API Error: …", …
+--- start-again b76ce51c-… ---
+{"event":"iterator threw","name":"Error","message":"Claude Code process exited with code 1. stderr: Error: Session ID b76ce51c-… is already in use.","messages":[],"ms":213}
+--- resume b76ce51c-… ---
+{"event":"result","subtype":"success","is_error":false,"session_id":"b76ce51c-…","result":"QUINCE-31"}
+--- resume b3be8cb5-… (never created) ---
+{"event":"result","subtype":"error_during_execution","is_error":true,"errors":["No conversation found with session ID: b3be8cb5-…"]}
+{"event":"iterator threw","message":"Claude Code returned an error result: No conversation found with session ID: b3be8cb5-…","messages":["result:error_during_execution"]}
+```
+
+`init-abort` gave the same `start-again` and `resume` answers, but did not die
+early: the abort on `system:init` landed after the turn had already answered,
+so it shows only that the transcript exists once `init` has been seen.
+`api-fail` is the trial's case.
+
+**Verdict (SDK 0.3.303 / CLI 2.1.303): confirmed, and the ledger's premise is
+half wrong.**
+
+- The transcript is written as the session is created, with the step's prompt
+  as its first `user` entry, before any request goes out. A first turn whose
+  every request failed leaves that transcript behind, plus a synthetic
+  `assistant` message carrying the API error. `session_started` stays unset,
+  because that assistant message is not streamed and the sidecar emits no
+  event for it.
+- A second `Start` of that id is refused **before any message**, ~200 ms in,
+  as a thrown `Error` whose message is
+  `Claude Code process exited with code 1. stderr: Error: Session ID <id> is
+  already in use.` No result is emitted.
+- `Resume` of that id works, and the session sees the first prompt. Resuming
+  re-sends the step's prompt, so the transcript holds it twice. That is the
+  same as any resumed attempt.
+- `Resume` of an id with no transcript fails with
+  `No conversation found with session ID: <id>`, as an
+  `error_during_execution` result. So "always resume" does not work either:
+  `docs/ledger.md` is right that an attempt that never began cannot be
+  resumed. It is wrong that an attempt that died before its first event "left
+  no conversation behind". The harness keeps the id from creation.
+
+A new behaviour since Q5: on an error result this CLI's iterator **throws**
+`Claude Code returned an error result: …` after yielding the result. The
+sidecar stops reading at the result, so it never sees that throw.
+
+**Consequence.** The sidecar runs a `Start` whose harness throws "Session ID
+`<id>` is already in use" before any message again, as a `Resume` of the same
+id (`sidecar/src/session.ts`, `runSession`). The ledger's rule stays as the
+default: it is right in every case except the one window where the harness
+has an id the ledger never heard about. The sidecar is the only party that
+can see that window, so it closes it.

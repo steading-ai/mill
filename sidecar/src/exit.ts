@@ -99,6 +99,19 @@ export function isAbort(err: unknown, aborted: boolean): boolean {
   return false;
 }
 
+// isSessionInUse says whether a thrown value is the SDK refusing a Start
+// because the session id already has a transcript. The harness writes the
+// transcript, prompt first, as the session is created and before anything
+// is streamed, so a first turn that died before its first event has left
+// one behind; a second Start of that id is refused before any message, with
+// the CLI's own words on its standard error:
+// `Claude Code process exited with code 1. stderr: Error: Session ID <id> is
+// already in use.` Observed in docs/spikes/sdk-sessions.md §Q7. The id is
+// part of the match, so a refusal naming any other session is not this one.
+export function isSessionInUse(err: unknown, sessionId: string): boolean {
+  return err instanceof Error && err.message.includes(`Session ID ${sessionId} is already in use`);
+}
+
 // fromError maps a thrown turn to an exit. A throw before the SDK produced
 // any message is a session that never started — the SDK rejecting a
 // malformed session id lands here — so it is `refused`. A throw after the

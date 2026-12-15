@@ -94,7 +94,7 @@ One row per attempt at a step. Append-only.
 
 The one case a `commit` step closes on a head equal to *its own* `base_commit` is a `revise` that changed nothing: the branch already carried the commit an earlier attempt made, and nothing after it moved. What decides whether that unmoved head is still the step's work, rather than a session that simply made no commit, is not this attempt's own base but the step's *earliest* `base_commit` in this generation — the head the step was first handed, before any `revise` — read from this step's earlier, superseded rows. The head closes when the tree is clean and it descends from, and is not, that earliest base; a dirty tree, or a head that has not moved even from there, refuses in its own words (docs/domain-model.md §Evidence). `mill rerun` reads the same rows and applies the same rule.
 
-`session_started` is written when the session's first event arrives, not when the turn ends. Which of `Start` and `Resume` the harness is sent cannot be derived from the attempt number: an attempt that ended before the harness said anything left no conversation behind, and resuming one fails for a reason that has nothing to do with the work — while an attempt killed mid-turn did leave one, and starting a second under the same id loses it. The log directory and the harness's own transcript files are not the record either (Invariant 10); this column is.
+`session_started` is written when the session's first event arrives, not when the turn ends. Which of `Start` and `Resume` the harness is sent cannot be derived from the attempt number: an attempt that never reached the harness left no conversation behind, and resuming one fails for a reason that has nothing to do with the work — while an attempt killed mid-turn did leave one, and starting a second under the same id loses it. The log directory and the harness's own transcript files are not the record either (Invariant 10); this column is. One window remains that this column cannot see: Claude Code keeps a session's id from the moment it creates the session, with the prompt already in its transcript, so a first turn that died before its first event — its only request refused, say — leaves an id the harness holds and the ledger never heard about. The next attempt is sent `Start`, which the harness refuses as already in use, and the sidecar answers that one refusal by running the turn as `Resume` of the same id (`docs/spikes/sdk-sessions.md` §Q7, mill#90). The column stays the rule; the adapter closes the window only it can see.
 
 `closed` means evidence exists for this row. `failed` means the attempt ended and `on_failure` applies. `aborted` means the worker stopped or was fenced out before the attempt ended; the next worker starts a new attempt. `superseded` means a later `revise` reopened this step; the row and its evidence stay as the record of pass one.
 
@@ -270,7 +270,8 @@ for step in run.workflow.steps starting at run.current_step():
     result := execute(step, sr, ws)                # by kind; skill steps speak to the session with the UUIDv5 id
     #   Resume when some attempt of that session id has session_started, else Start.
     #   The harness sets it on the session's first event, so an attempt that died before the
-    #   harness spoke is started and one killed mid-turn is resumed
+    #   harness spoke is started and one killed mid-turn is resumed. A Start the harness refuses
+    #   because the id is already in use is resumed by the sidecar (§step_runs, mill#90)
     store.RevokeToken(tok)
     skift.ReportUsage(node.lease_id, usage(sr))   # one record per model; renews the lease
 

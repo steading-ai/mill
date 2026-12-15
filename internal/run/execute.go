@@ -245,10 +245,13 @@ func (r *Runner) runSkill(ctx context.Context, s *state, step *millv1.Step, sr *
 // that is when the fact becomes true. A worker killed mid-turn has left a
 // conversation behind, and the attempt that follows it must resume that
 // conversation rather than start a second one; a worker that dies before the
-// first event has left nothing, and starting is the only thing that can
+// harness began has left nothing, and starting is the only thing that can
 // work. Which of the two happened is not derivable from the attempt number,
 // from the log directory, or from the harness's own transcript files: it is
-// a fact the ledger holds (Invariant 10).
+// a fact the ledger holds (Invariant 10). The one case between them — the
+// harness created the session and the turn died before its first event — is
+// the sidecar's to resolve: it resumes a Start the harness refuses as
+// already in use (docs/spikes/sdk-sessions.md §Q7, mill#90).
 func (r *Runner) sessionEvents(ctx context.Context, s *state, sr *millv1.StepRun) harness.Sink {
 	record := func(event *harnessv1.Event) { r.recordActivity(s, sr, activityFromEvent(event)) }
 	if sr.GetSessionId() == "" {

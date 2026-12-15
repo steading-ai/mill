@@ -192,6 +192,7 @@ export async function run(io: Io): Promise<number> {
       env: io.env,
       uid: io.uid(),
       pid: io.pid,
+      log: (line) => io.stderr.write(`${line}\n`),
     }),
     expired,
   ]);

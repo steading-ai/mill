@@ -44,6 +44,8 @@ export const ABORT_VAR = "MILL_FAKE_ABORT";
 const ABORT_ERROR = "Claude Code process aborted by user";
 const BAD_SESSION_ERROR =
   "Claude Code process exited with code 1. stderr: Error: Invalid session ID. Must be a valid UUID.";
+const sessionInUseError = (id: string): string =>
+  `Claude Code process exited with code 1. stderr: Error: Session ID ${id} is already in use.`;
 
 // MODEL_USAGE is the per-model bill the fake reports: two models on one
 // turn, which is why the wire's Usage is a map.
@@ -343,6 +345,11 @@ async function* play(
       return;
     case "bad-session-id":
       throw new Error(BAD_SESSION_ERROR);
+    case "session-in-use":
+      // A Start of an id an earlier attempt already created: refused before
+      // any message (docs/spikes/sdk-sessions.md §Q7). fakeQuery plays a
+      // Resume of the same id as the trivial turn.
+      throw new Error(sessionInUseError(options.sessionId ?? ""));
     case "bare-result":
       // A resume whose first SDK messages are its own "system" init
       // sequence and then, with no "assistant"/"user" turn in between, its
@@ -598,6 +605,11 @@ export function fakeQuery(env: Record<string, string | undefined>): QueryFn {
     if (target !== undefined) {
       writeFileSync(target, JSON.stringify({ ...options, abortController: undefined }, null, 2));
     }
-    return play(env[SCENARIO_VAR] ?? "trivial", options, prompt[Symbol.asyncIterator]());
+    let scenario = env[SCENARIO_VAR] ?? "trivial";
+    if (scenario === "session-in-use" && options.resume !== undefined) {
+      // The id is in use because it has a transcript, so resuming it works.
+      scenario = "trivial";
+    }
+    return play(scenario, options, prompt[Symbol.asyncIterator]());
   };
 }

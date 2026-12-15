@@ -26,7 +26,7 @@ import {
   type Terminal,
   type Workspace,
 } from "../gen/harness/v1/harness_pb.js";
-import { describe, fromError, fromResult, neverRan, ran, stalled } from "./exit.js";
+import { describe, fromError, fromResult, isSessionInUse, neverRan, ran, stalled } from "./exit.js";
 import { denyPollLoops } from "./hooks.js";
 import { DEFAULT_PERMISSION_MODE, PolicyError, TASK_TOOLS, parseOptions, type Env } from "./options.js";
 import type { Conversation, Options, QueryFn, SDKMessage, SDKUserMessage } from "./sdk.js";
@@ -436,6 +436,15 @@ export function buildOptions(
   return options;
 }
 
+// asResume is a Start's options turned into the Resume of the same session:
+// `resume` in place of `sessionId`, which the SDK rejects together unless the
+// session is forked (docs/spikes/sdk-sessions.md §Q1). Everything else is the
+// step's and is unchanged.
+export function asResume(options: Options, sessionId: string): Options {
+  const { sessionId: _started, ...rest } = options;
+  return { ...rest, resume: sessionId };
+}
+
 // mountedServers resolves a turn's catalog and its step's own `mcp` option
 // into the servers this session actually spawns: every `global` entry, plus
 // every name `declared` lists. A name `declared` lists that the catalog does
@@ -623,6 +632,9 @@ export interface SessionDeps {
   // pid is the process whose children the breaker kills. The sidecar's own:
   // the harness runs as its child and the task's shell under that.
   pid: number;
+  // log writes one diagnostic line where the step's diagnostics keep the
+  // sidecar's standard error.
+  log: (line: string) => void;
 }
 
 // timer is a promise that resolves after ms, with the handle to cancel it so
@@ -658,8 +670,18 @@ function abandon(pending: Promise<unknown> | undefined): void {
 // command and end its turn to be woken when the command finishes, so the
 // loop keeps reading until a turn ends with no task still running. That wait
 // is what the heartbeat and the breaker bound; tasks.ts is why.
+//
+// A Start the harness refuses because the id is already in use is run again
+// as a Resume of that id. The worker sends Start until the ledger has seen
+// an event (docs/ledger.md §`step_runs`, `session_started`), but the harness
+// keeps the id from the moment it creates the session, so a first turn that
+// died before its first event leaves a transcript holding the step's prompt
+// and nothing the ledger heard about. Starting that id again can never work;
+// resuming it does, and the session sees the prompt it was first given
+// (docs/spikes/sdk-sessions.md §Q7, mill#90). The step's prompt is sent
+// again on the resume, as on any resumed attempt.
 export async function runSession(deps: SessionDeps): Promise<Terminal> {
-  const { query, turn, options, emit, accumulated, cancelled, env, uid, pid } = deps;
+  const { query, turn, options, emit, accumulated, cancelled, env, uid, pid, log } = deps;
   const terminal = create(TerminalSchema, { requestId: turn.requestId });
   let sawMessage = false;
   // sawTurnActivity is whether the SDK ever sent a real conversation
@@ -701,6 +723,7 @@ export async function runSession(deps: SessionDeps): Promise<Terminal> {
   let inTurn = false;
   let conversation: Conversation | undefined;
   let messages: AsyncIterator<SDKMessage> | undefined;
+  let inUse = false;
 
   try {
     conversation = query({ prompt: prompts, options });
@@ -809,10 +832,14 @@ export async function runSession(deps: SessionDeps): Promise<Terminal> {
       break;
     }
   } catch (err) {
-    terminal.exit = fromError(err, sawMessage, cancelled());
-    terminal.finalMessage = describe(err);
-    terminal.usage = accumulated.total();
-    return terminal;
+    if (!turn.resume && !sawMessage && !cancelled() && isSessionInUse(err, turn.sessionId)) {
+      inUse = true;
+    } else {
+      terminal.exit = fromError(err, sawMessage, cancelled());
+      terminal.finalMessage = describe(err);
+      terminal.usage = accumulated.total();
+      return terminal;
+    }
   } finally {
     // The input stream is what tells the harness there is nothing more
     // coming, and returning the iterator is what tells it to stop. Neither
@@ -820,6 +847,12 @@ export async function runSession(deps: SessionDeps): Promise<Terminal> {
     // is holding the pipe for it.
     prompts.close();
     void Promise.resolve(messages?.return?.()).catch(() => undefined);
+  }
+
+  if (inUse) {
+    // Once only: the turn below is a Resume, which never comes back here.
+    log(`sidecar: session ${turn.sessionId}: already in use by an attempt that never reached the ledger; resuming it`);
+    return runSession({ ...deps, turn: { ...turn, resume: true }, options: asResume(options, turn.sessionId) });
   }
 
   if (terminal.exit === undefined) {

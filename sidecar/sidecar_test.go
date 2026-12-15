@@ -647,6 +647,29 @@ var _ = Describe("The sidecar", Label("unit"), func() {
 		Expect(bare.terminal().GetFinalMessage()).NotTo(Equal("Looks like nothing to do here."))
 	})
 
+	It("resumes a session a Start finds already in use, instead of refusing every retry", func() {
+		By("given a Start request for a session id an earlier attempt created and died in before its first event")
+		options := filepath.Join(GinkgoT().TempDir(), "options.json")
+		line := startRequest("in-use-1", nil)
+
+		By("when the sidecar runs and the harness refuses the Start as already in use")
+		s := run(fakeEntrypoint, map[string]string{
+			"MILL_FAKE_SCENARIO": "session-in-use",
+			"MILL_FAKE_OPTIONS":  options,
+		}, line)
+
+		By("then the turn ran as a Resume of that same id and reached its result")
+		Expect(s.terminals()).To(HaveLen(1))
+		Expect(s.terminal().GetExit().GetStatus()).To(BeZero())
+		Expect(s.terminal().GetFinalMessage()).To(Equal("Read the node body and summarised it."))
+		resumed := applied(options)
+		Expect(resumed).To(HaveKeyWithValue("resume", sessionSeed))
+		Expect(resumed).NotTo(HaveKey("sessionId"))
+
+		By("and the step's diagnostics say why it was resumed")
+		Expect(s.stderr.String()).To(ContainSubstring("session " + sessionSeed + ": already in use"))
+	})
+
 	It("marks a turn every request of which the upstream refused, apart from an ordinary failed turn", func() {
 		By("given a turn whose every request the upstream answered 529")
 		refused := run(fakeEntrypoint, map[string]string{"MILL_FAKE_SCENARIO": "upstream-refused"}, startRequest("upstream-1", nil))
