@@ -104,13 +104,13 @@ var _ = Describe("Stopping a single run", Label(testsupport.DBLabel), func() {
 		Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_STOPPED))
 	})
 
-	It("a kill between skift's completion and the ledger's still marks the run done", func() {
+	It("a kill between skift's completion and the ledger's still marks the run done, and is not reported as one", func() {
 		f.script(f.quickFixScripts()...)
 		single := run.NewSingle(f.runner(quick, func(o *run.Options) {
 			o.Store = &killedWriting{StoreServiceClient: f.store, kill: kill}
 		}), node)
 
-		Expect(single.Run(killable)).To(MatchError(run.ErrKilled))
+		Expect(single.Run(killable)).To(Succeed())
 
 		Expect(f.releases(ctx)).To(Equal([]string{"complete"}))
 		Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_DONE))

@@ -2,6 +2,7 @@ package run
 
 import (
 	"context"
+	"errors"
 	"sync"
 )
 
@@ -36,7 +37,7 @@ func (s *Single) Drain() {
 // Run drives the node until its run ends or stops.
 //
 // ctx is the kill, as it is [Worker.Run]'s: cancelling it ends the step in
-// flight and returns [ErrKilled].
+// flight and returns [ErrKilled], unless the run had finished by then.
 func (s *Single) Run(ctx context.Context) error {
 	// A kill takes as long as the step's processes do to go, and silence would
 	// invite the signal that gives up on it.
@@ -45,8 +46,8 @@ func (s *Single) Run(ctx context.Context) error {
 			"node", s.nodeRef)
 	})()
 	err := s.runner.executeNode(ctx, s.nodeRef, s.draining)
-	if ctx.Err() != nil && (err == nil || cutOff(err)) {
+	if ctx.Err() != nil && (errors.Is(err, errReleased) || cutOff(err)) {
 		return ErrKilled
 	}
-	return err
+	return settled(err)
 }

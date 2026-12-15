@@ -83,8 +83,8 @@ var ErrCouldNotOpen = errors.New("run: could not open")
 // it is returned unchanged. Both the original error and ErrCouldNotOpen still
 // match errors.Is on the result.
 func couldNotOpen(err error) error {
-	if err == nil {
-		return nil
+	if err == nil || errors.Is(err, errReleased) {
+		return err
 	}
 	return fmt.Errorf("%w: %w", ErrCouldNotOpen, err)
 }
@@ -542,7 +542,7 @@ func (s *state) attemptsAt(detail *millv1.InspectResponse, step string, attempt 
 // Execute drives one node from a claim to a result, with nothing to ask it
 // to stop. `mill run` goes through [Single], which can be asked.
 func (r *Runner) Execute(ctx context.Context, nodeRef string) error {
-	return r.executeNode(ctx, nodeRef, nil)
+	return settled(r.executeNode(ctx, nodeRef, nil))
 }
 
 // executeNode claims one node and drives it. It is docs/ledger.md §Resume, and
@@ -589,8 +589,11 @@ func (r *Runner) executeNode(ctx context.Context, nodeRef string, draining <-cha
 	case <-draining:
 		releasing, cancel := stopping(ctx)
 		defer cancel()
-		return r.options.Skift.Release(releasing, claimed.Lease.GetId(),
-			skiftv1.ReleaseReason_RELEASE_REASON_PREEMPTED, "drain")
+		if err := r.options.Skift.Release(releasing, claimed.Lease.GetId(),
+			skiftv1.ReleaseReason_RELEASE_REASON_PREEMPTED, "drain"); err != nil {
+			return err
+		}
+		return errReleased
 	default:
 	}
 	return r.drive(ctx, claimed, draining)
@@ -606,7 +609,16 @@ func (r *Runner) executeNode(ctx context.Context, nodeRef string, draining <-cha
 // then releases the lease `preempted`/`drain` at the next step boundary with
 // no attempt aborted, and stays resumable. Nil never fires.
 func (r *Runner) ExecuteClaimed(ctx context.Context, claimed *skift.Claimed, draining <-chan struct{}) error {
-	return r.drive(ctx, claimed, draining)
+	return settled(r.drive(ctx, claimed, draining))
+}
+
+// settled is a drive's outcome for a caller that has no use for the
+// difference between a run that finished and one that gave its lease back.
+func settled(err error) error {
+	if errors.Is(err, errReleased) {
+		return nil
+	}
+	return err
 }
 
 // drive is the run loop proper: everything from a held lease to a result.
@@ -1059,9 +1071,6 @@ func (r *Runner) stop(ctx context.Context, s *state, err error) error {
 		r.options.Log.Debug("workspace retained", "run", s.run.GetId())
 	}
 	if err == nil || errors.Is(err, ErrFenced) || errors.Is(err, errReleased) {
-		if errors.Is(err, errReleased) {
-			return nil
-		}
 		return err
 	}
 	if lease := s.leaseID(); lease != "" {
