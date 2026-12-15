@@ -1329,23 +1329,41 @@ GitHub is one host, so nothing about it is configured but the token. The
 mill delivers as the person: a GitHub App needs an organisation
 administrator to install it, and the people this serves are engineers who
 are not administrators of the organisations they work in. The token is
-either of:
+one of:
 
 - **The OAuth token the `gh` CLI holds.** `gh auth token` prints it after
   `gh auth login`, and it is sufficient: its `repo` scope covers every
   permission below. `MILL_FORGE_TOKEN="$(gh auth token)" mill doctor` is
   the whole of the setup on a laptop.
-- **A fine-grained personal access token**, made at
-  https://github.com/settings/personal-access-tokens for the repositories
-  the mill delivers to, with exactly these permissions:
+- **A fine-grained personal access token**, for a public repository only,
+  made at https://github.com/settings/personal-access-tokens for the
+  repositories the mill delivers to, with exactly these permissions:
 
 | Permission | Access | Used for |
 |---|---|---|
 | Contents | read and write | clone the repository, push the run's branch, delete it after the merge |
 | Pull requests | read and write | open the pull request, comment on it, merge it or close it |
-| Checks | read | read the check runs on the run's head |
 | Commit statuses | read | read the commit statuses on the run's head |
 | Metadata | read | read the repository's default branch and merge settings; GitHub grants it with any other |
+
+A fine-grained token does not serve a private repository. A delivery reads
+the check runs on the run's head, and GitHub
+[does not let a fine-grained token call the Checks API](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#fine-grained-personal-access-tokens-limitations):
+the token page has no such permission to grant. On a public repository
+check runs need no permission. Where they cannot be read, the probe fails
+and so does `status` evidence, even when every commit status is green,
+because a check run the token cannot see may be red. Use the `gh` token
+there, a classic personal access token with the `repo` scope, or a GitHub
+App's installation token.
+
+An installation token needs the permissions in the table and **Checks:
+read**, which an App can be granted. GitHub expires it an hour after it is
+made and the mill does not mint another. The mill reads
+`$CREDENTIALS_DIRECTORY/forge-token` again for every call, so whatever minted
+the token can replace that file before the hour is up; otherwise GitHub
+refuses every call a run makes after it. GitHub does not tell the token which
+App it belongs to, so the probe reports it as a GitHub App installation
+without naming it.
 
 The table is the list `internal/forge/github` probes against, and a spec
 holds the two to the same words. A run that changes a file under
@@ -1357,10 +1375,9 @@ reads — the account, the repository, its default branch, the checks and
 statuses on that branch's head, its pull requests — and reports the account
 it authenticated as and where the token came from. A token GitHub no longer
 honours fails the probe naming the token's source and the remedy; a token
-that lacks one of the reads fails naming the permission as the token page
-spells it. A write is proven
-only by writing, and the push is the first write a run makes, before any
-session is spent.
+that lacks one of the reads fails naming the permission, and where to grant
+it or which token to use instead. A write is proven only by writing, and the
+push is the first write a run makes, before any session is spent.
 
 A pull request merges by the method the repository allows, in the order
 GitHub's own button offers them — a merge commit, else a squash, else a

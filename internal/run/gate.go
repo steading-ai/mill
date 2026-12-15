@@ -62,6 +62,8 @@ func (r *Runner) runGate(ctx context.Context, s *state, step *millv1.Step, sr *m
 		if errors.As(err, &mf) {
 			out.judgment = true
 			out.feedback = mf.finding()
+		} else if evidence.ChecksUnread(err) {
+			out.feedback = err.Error()
 		}
 		return out, err
 	}
@@ -231,11 +233,12 @@ func (r *Runner) mergeRetrying(ctx context.Context, s *state, f forge.Forge, pr 
 // long a pending one waits (evidence.Step.statusPolicy), rather than a
 // second one grown here. A pass is returned for the caller to close the step
 // on directly; a pending read propagates unchanged, for the run loop's own
-// bounded wait; anything else becomes a [mergeFinding], so nothing is merged
-// (mill#62).
+// bounded wait, and so does a read the forge refused, which names nothing in
+// the tree to fix (mill#97); anything else becomes a [mergeFinding], so
+// nothing is merged (mill#62).
 func (r *Runner) checkBeforeMerge(ctx context.Context, s *state, step *millv1.Step, sr *millv1.StepRun, detail *millv1.InspectResponse, sha string) (evidence.Evidence, error) {
 	verified, err := r.verify(ctx, s, step, sr, detail, result{claim: sha})
-	if err != nil && !evidence.Pending(err) {
+	if err != nil && !evidence.Pending(err) && !evidence.ChecksUnread(err) {
 		return evidence.Evidence{}, &checksFailedError{err: err}
 	}
 	return verified, err

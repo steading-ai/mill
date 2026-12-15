@@ -93,6 +93,76 @@ var _ = Describe("The GitHub credential probe", Label("unit"), func() {
 		Expect(lacking.Permission.Name).To(Equal("Checks"))
 	})
 
+	// GitHub offers fine-grained tokens no Checks permission, so a remedy
+	// that says to grant one sends a person to look for a box that is not
+	// on the page.
+	It("says a fine-grained token cannot read check runs, and which token can", func(ctx context.Context) {
+		everything()
+		api.onWith(http.MethodGet, repoAPI+"/commits/"+mainHead+"/check-runs", http.StatusForbidden, "not_accessible.json",
+			map[string]string{"X-Accepted-GitHub-Permissions": "checks=read"})
+
+		_, err := client.Probe(ctx)
+
+		Expect(err).To(MatchError(ContainSubstring("lacks Checks: read on octo-org/thing")))
+		Expect(err).To(MatchError(ContainSubstring("no fine-grained personal access token can be granted it")))
+		Expect(err).To(MatchError(ContainSubstring("gh auth token")))
+		Expect(err).To(MatchError(ContainSubstring("a GitHub App with Checks: read")))
+		Expect(err).NotTo(MatchError(ContainSubstring("grant it on the token's page")))
+	})
+
+	// GitHub refuses an installation token the account behind it, and reads
+	// the repository for it all the same, so the account is not the token's
+	// fault and not the end of the probe.
+	It("probes the repository for a GitHub App installation, which GitHub gives no account", func(ctx context.Context) {
+		everything()
+		api.on(http.MethodGet, "/user", http.StatusForbidden, "not_accessible_integration.json")
+
+		account, err := client.Probe(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(account.Login).To(Equal("a GitHub App installation, whose name GitHub does not give this token"))
+		Expect(api.count(http.MethodGet, repoAPI+"/commits/"+mainHead+"/check-runs")).To(Equal(1))
+		Expect(api.count(http.MethodGet, repoAPI+"/pulls")).To(Equal(1))
+	})
+
+	It("sends a GitHub App that lacks a permission to the App's settings, not to a token page", func(ctx context.Context) {
+		everything()
+		api.on(http.MethodGet, "/user", http.StatusForbidden, "not_accessible_integration.json")
+		api.onWith(http.MethodGet, repoAPI+"/commits/"+mainHead+"/check-runs", http.StatusForbidden, "not_accessible_integration.json",
+			map[string]string{"X-Accepted-GitHub-Permissions": "checks=read"})
+
+		_, err := client.Probe(ctx)
+
+		Expect(err).To(MatchError(ContainSubstring("lacks Checks: read on octo-org/thing")))
+		Expect(err).To(MatchError(ContainSubstring("grant it in the GitHub App's settings")))
+		Expect(err).NotTo(MatchError(ContainSubstring("personal access token")))
+	})
+
+	It("stops at any other refusal of the account", func(ctx context.Context) {
+		for _, refusal := range []string{"not_accessible.json", "rate_limited.json"} {
+			everything()
+			api.on(http.MethodGet, "/user", http.StatusForbidden, refusal)
+
+			_, err := client.Probe(ctx)
+			Expect(err).To(HaveOccurred(), refusal)
+			Expect(api.count(http.MethodGet, repoAPI)).To(BeZero(), refusal)
+		}
+	})
+
+	// GitHub answers 403 for a rate limit too, and no permission lifts one.
+	It("reports a rate limit as itself, not as a permission", func(ctx context.Context) {
+		everything()
+		api.on(http.MethodGet, repoAPI+"/commits/"+mainHead+"/check-runs", http.StatusForbidden, "rate_limited.json")
+
+		_, err := client.Probe(ctx)
+		Expect(err).To(MatchError(ContainSubstring("403 API rate limit exceeded")))
+		var lacking *github.PermissionError
+		Expect(errors.As(err, &lacking)).To(BeFalse(), "%v", err)
+
+		_, err = client.Checks(ctx, mainHead)
+		Expect(err).To(MatchError(ContainSubstring("403 API rate limit exceeded")))
+		Expect(errors.As(err, &lacking)).To(BeFalse(), "%v", err)
+	})
+
 	It("tells a token that cannot see the repository from one that cannot read it", func(ctx context.Context) {
 		api.on(http.MethodGet, "/user", http.StatusOK, "user.json")
 		api.on(http.MethodGet, repoAPI, http.StatusNotFound, "not_found.json")

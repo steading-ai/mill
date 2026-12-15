@@ -904,6 +904,7 @@ func localWorkspaces(opts runOptions, redactor *redact.Redactor) run.Workspaces 
 			Name:          opts.name,
 			Identity:      opts.identity,
 			Redactor:      redactor,
+			Notices:       os.Stderr,
 			SkiftCheckout: opts.sandbox.skiftCheckout,
 		})
 		if _, err := ws.Attach(ctx, spec); err == nil {
