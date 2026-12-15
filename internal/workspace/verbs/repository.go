@@ -1074,6 +1074,9 @@ func (r *repository) giveLog(ref string) error {
 func (r *repository) replace(name string, content []byte, unchanged func() error) error {
 	lock := name + ".lock"
 	file, err := r.theirs.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if errors.Is(err, fs.ErrExist) && unchanged != nil {
+		return errMoved
+	}
 	if err != nil {
 		return err
 	}

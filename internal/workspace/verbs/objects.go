@@ -68,9 +68,16 @@ func (r *repository) takeObjects(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	refused, err := r.refusedFiles()
+	if err != nil {
+		return err
+	}
 	for name := range theirs {
 		if ours[name] || strings.HasSuffix(name, ".idx") || strings.HasSuffix(name, ".rev") {
 			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		file, err := r.theirs.Open(path.Join(".git/objects", name))
 		if errors.Is(err, fs.ErrNotExist) {
@@ -79,21 +86,85 @@ func (r *repository) takeObjects(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		info, err := file.Stat()
+		which := name + " " + fileID(info)
+		if err == nil {
+			which += fmt.Sprint(" ", info.Size(), " ", info.ModTime().UnixNano())
+		}
+		if err != nil || refused[which] >= tries {
+			_ = file.Close()
+			if err != nil {
+				return err
+			}
+			continue
+		}
 		switch {
 		case strings.HasPrefix(name, "pack/") && r.cloned:
 			err = r.takePack(name)
 		case strings.HasPrefix(name, "pack/"):
 			_, err = r.host.quiet(ctx, r.dir, r.env, file, "index-pack", "--stdin")
+			if err != nil && ctx.Err() == nil {
+				err = errBadObject
+			}
 		default:
-			err = r.takeLoose(name, file)
+			err = r.takeLoose(ctx, name, file)
 		}
 		_ = file.Close()
+		switch {
+		case errors.Is(err, errBadObject):
+			err = r.refuse(which, tries)
+		case err != nil && ctx.Err() != nil:
+			err = errors.Join(err, r.refuse(which, refused[which]+1))
+		}
 		if err != nil {
 			return err
 		}
 	}
 	return nil
 }
+
+// errBadObject is an object file of the checkout that is not what it says:
+// a loose object whose content is not its name, or a pack git cannot index.
+var errBadObject = errors.New("not the object it says it is")
+
+// tries is how many verbs try an object file of the checkout before the
+// mill stops taking it in: one that is bad, at once, and one that outlasts
+// the verb's time this many times. A file the session writes again is new.
+const tries = 3
+
+// largestLoose is the most a loose object takes in. Git writes one larger
+// than core.bigFileThreshold, 512 MiB by default, to a pack.
+const largestLoose = 1 << 30
+
+// refusedFiles are the checkout's object files the mill has given up on, or
+// tried and run out of time, by name, file and how many times.
+func (r *repository) refusedFiles() (map[string]int, error) {
+	content, err := os.ReadFile(filepath.Join(r.dir, refusedMark)) //nolint:gosec // the mill's own directory
+	if errors.Is(err, fs.ErrNotExist) {
+		return map[string]int{}, nil
+	}
+	refused := map[string]int{}
+	for line := range strings.Lines(string(content)) {
+		which, count, _ := strings.Cut(strings.TrimSpace(line), "\t")
+		if n, err := strconv.Atoi(count); err == nil {
+			refused[which] = n
+		}
+	}
+	return refused, err
+}
+
+// refuse writes down that an object file was tried count times.
+func (r *repository) refuse(which string, count int) error {
+	mark, err := os.OpenFile(filepath.Join(r.dir, refusedMark), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) //nolint:gosec // the mill's own directory
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(mark, "%s\t%d\n", which, count)
+	return errors.Join(err, mark.Close())
+}
+
+// refusedMark, in the mill's directory, is where refuse writes.
+const refusedMark = "refused"
 
 // takePack copies in a pack git has just cloned, with its index: no session
 // has had the chance to write either.
@@ -115,8 +186,9 @@ func (r *repository) takePack(name string) error {
 }
 
 // takeLoose copies one object in, if it is the one its name says. One that is
-// not is as good as missing, which git reports if it ever needs it.
-func (r *repository) takeLoose(name string, file io.Reader) error {
+// not is as good as missing, which git reports if it ever needs it, and is
+// errBadObject. So is one larger than largestLoose, before it is read.
+func (r *repository) takeLoose(ctx context.Context, name string, file io.Reader) error {
 	id := strings.Replace(name, "/", "", 1)
 	sum := sha1.New() //nolint:gosec // git's object names
 	if len(id) == hex.EncodedLen(sha256.Size) {
@@ -131,19 +203,59 @@ func (r *repository) takeLoose(name string, file io.Reader) error {
 		return err
 	}
 	kept := &keeper{to: copied}
-	content, err := zlib.NewReader(io.TeeReader(file, kept))
+	content, err := zlib.NewReader(io.TeeReader(contextReader{ctx, file}, kept))
 	if err == nil {
-		_, err = io.Copy(sum, content) //nolint:gosec // hashed and dropped, not held
+		err = hashObject(sum, content)
 	}
-	if err := errors.Join(kept.err, copied.Close()); err != nil {
+	if err := errors.Join(kept.err, copied.Close(), ctx.Err()); err != nil {
 		return err
 	}
 	if err != nil || hex.EncodeToString(sum.Sum(nil)) != id {
-		return nil
+		return errBadObject
 	}
 	return errors.Join(
 		r.git.MkdirAll(path.Join("objects", path.Dir(name)), 0o700),
 		r.git.Rename(incoming, path.Join("objects", name)))
+}
+
+// hashObject hashes a loose object's content, its header first, and fails
+// on one larger than largestLoose or than its header says.
+func hashObject(sum io.Writer, content io.Reader) error {
+	header := make([]byte, 0, 32)
+	one := make([]byte, 1)
+	for len(header) < cap(header) {
+		if _, err := io.ReadFull(content, one); err != nil {
+			return err
+		}
+		header = append(header, one[0])
+		if one[0] == 0 {
+			break
+		}
+	}
+	_, size, _ := strings.Cut(strings.TrimSuffix(string(header), "\x00"), " ")
+	length, err := strconv.ParseInt(size, 10, 64)
+	if err != nil || header[len(header)-1] != 0 || length > largestLoose {
+		return errBadObject
+	}
+	_, _ = sum.Write(header)
+	copied, err := io.Copy(sum, io.LimitReader(content, length+1))
+	if err == nil && copied != length {
+		err = errBadObject
+	}
+	return err
+}
+
+// contextReader reads until its context ends.
+type contextReader struct {
+	ctx  context.Context //nolint:containedctx // one read's worth
+	from io.Reader
+}
+
+func (c contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.from.Read(p)
 }
 
 // keeper writes, and keeps its own failures apart from the reader's.

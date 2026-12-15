@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"context"
+	"crypto/rand"
 	"crypto/sha1" //nolint:gosec // git's object names
 	"encoding/binary"
 	"encoding/hex"
@@ -504,6 +505,44 @@ var _ = Describe("A checkout a session works in", Label("unit"), func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(in(".git/mill-file")).NotTo(BeAnExistingFile())
 		whole()
+	})
+
+	Describe("an object file the session wrote that is not what it says", func() {
+		It("stops reading a loose one when the verb's time is up", func(ctx context.Context) {
+			var bomb bytes.Buffer
+			deflate, err := zlib.NewWriterLevel(&bomb, zlib.BestSpeed)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = fmt.Fprintf(deflate, "blob %d\x00", 1<<30-1)
+			Expect(err).NotTo(HaveOccurred())
+			zeros := make([]byte, 1<<20)
+			for range 4 << 10 {
+				_, err = deflate.Write(zeros)
+				Expect(err).NotTo(HaveOccurred())
+			}
+			Expect(deflate.Close()).To(Succeed())
+			write(in(".git/objects/ab/"+strings.Repeat("c", 38)), bomb.String())
+
+			short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+			defer cancel()
+			started := time.Now()
+			_, err = v.Git().Status(short)
+			Expect(err).To(HaveOccurred())
+			Expect(time.Since(started)).To(BeNumerically("<", 2*time.Second))
+		})
+
+		It("tries a pack git cannot index once, not on every verb", func(ctx context.Context) {
+			garbage := make([]byte, 1<<20)
+			_, _ = rand.Read(garbage)
+			write(in(".git/objects/pack/pack-"+strings.Repeat("d", 40)+".pack"), string(garbage))
+			for range 2 {
+				_, err := v.Git().Status(ctx)
+				Expect(err).NotTo(HaveOccurred())
+			}
+			indexed := slices.DeleteFunc(slices.Clone(spawn.commands), func(command workspace.Command) bool {
+				return !contains(command.Args, "index-pack")
+			})
+			Expect(indexed).To(HaveLen(1))
+		})
 	})
 
 	Describe("a mill stopped while it gave back", func() {
