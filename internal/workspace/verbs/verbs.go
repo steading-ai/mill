@@ -925,14 +925,28 @@ func (v Verbs) signed(ctx context.Context, r *repository, checkout Checkout) err
 // signed is the check against the remote-tracking refs as they are. `%G?` is
 // git's verdict per commit: `G` good, `N` none, anything else a signature the
 // key does not vouch for.
+//
+// A commit to publish that the shallow file names hides its parents from the
+// walk, and they may be on the forge already, outside every branch the mill
+// fetches. Nothing vouches for them, so the push is refused. A history a
+// clone or fetch from the forge stopped at is published already, and is
+// never in the walk.
 func (r *repository) signed(ctx context.Context, checkout Checkout) error {
 	args := append(checkout.Signer.GitConfig(), "log", "--format=%H%x1f%G?", "refs/heads/"+checkout.Branch, "--not", "--remotes")
 	out, err := r.run(ctx, nil, args...)
 	if err != nil {
 		return err
 	}
+	shallow, err := readIn(r.git, "shallow")
+	if err != nil {
+		return err
+	}
+	cut := namedIn(shallow)
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		sha, verdict, found := strings.Cut(line, "\x1f")
+		if found && slices.Contains(cut, sha) {
+			return fmt.Errorf("%w: %s on %s has history the mill does not have", ErrUnsigned, sha, checkout.Branch)
+		}
 		if !found || verdict == "G" {
 			continue
 		}

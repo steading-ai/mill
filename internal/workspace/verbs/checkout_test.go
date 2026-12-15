@@ -372,6 +372,58 @@ var _ = Describe("A checkout a session works in", Label("unit"), func() {
 		})
 	})
 
+	// The forge has an unsigned commit and one the mill's key signed over it,
+	// where the mill never fetches: on GitHub, a fork's pull request. The
+	// session drops the unsigned one from the checkout and says history starts
+	// at the signed one, so the mill's repository has the one and not the
+	// other.
+	Describe("pushing a history the forge has and the mill does not", func() {
+		const pull = "refs/pull/1/head"
+		var unsigned string
+
+		BeforeEach(func() { unsigned = commitOn(clone, "sneaked.txt", "sneaked") })
+
+		hide := func(signed string) {
+			GinkgoHelper()
+			Expect(os.Remove(in(".git/objects/" + unsigned[:2] + "/" + unsigned[2:]))).To(Succeed())
+			write(in(".git/shallow"), signed+"\n")
+		}
+		refused := func(ctx context.Context) {
+			GinkgoHelper()
+			_, err := v.ForgeVerbs().Push(ctx, workspace.PushRequest{})
+			Expect(err).To(MatchError(verbs.ErrUnsigned))
+			Expect(runGit(origin, "log", "--branches", "--format=%s")).NotTo(ContainSubstring("sneaked"))
+		}
+
+		It("publishes none of it, when the mill signed over it in an earlier run", func(ctx context.Context) {
+			write(in("over.txt"), "over\n")
+			made, err := v.Git().Commit(ctx, workspace.CommitRequest{Message: "over"})
+			Expect(err).NotTo(HaveOccurred())
+			_, err = v.ForgeVerbs().Push(ctx, workspace.PushRequest{})
+			Expect(err).To(MatchError(verbs.ErrUnsigned))
+			runGit(clone, "push", "--quiet", "origin", made.SHA+":"+pull)
+
+			clone = cloneOf(origin, "feature-y")
+			v.Checkout = func() (verbs.Checkout, error) {
+				return verbs.Checkout{Dir: clone, Branch: "feature-y", Signer: key}, nil
+			}
+			runGit(clone, "fetch", "--quiet", "origin", pull)
+			runGit(clone, "reset", "--quiet", "--hard", made.SHA)
+			hide(made.SHA)
+			refused(ctx)
+		})
+
+		It("publishes none of it, when a mill signed over it before it kept a repository", func(ctx context.Context) {
+			write(in("over.txt"), "over\n")
+			runGit(clone, "add", "over.txt")
+			runGit(clone, append(key.GitConfig(), "commit", "--quiet", "-S", "--message", "over")...)
+			runGit(clone, "push", "--quiet", "origin", unsigned+":"+pull)
+			runGit(origin, "config", "receive.shallowUpdate", "true")
+			hide(strings.TrimSpace(runGit(clone, "rev-parse", "HEAD")))
+			refused(ctx)
+		})
+	})
+
 	It("carries back what a verb changed and leaves the rest alone", func(ctx context.Context) {
 		By("a commit of an edit, an addition, a removal, a link, a program and a file that became a directory")
 		write(in("gone.txt"), "gone\n")
@@ -765,6 +817,9 @@ var _ = Describe("A checkout a session works in", Label("unit"), func() {
 			Expect(in("theirs.txt")).To(BeAnExistingFile())
 			runGit(clone, "fsck", "--no-dangling")
 			runGit(clone, "log", "--oneline")
+			_, err = v.ForgeVerbs().Push(ctx, workspace.PushRequest{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(runGit(forge, "rev-parse", "feature-x")).To(Equal(runGit(clone, "rev-parse", "HEAD")))
 		}
 		BeforeEach(func() {
 			for _, name := range []string{"one", "two"} {
