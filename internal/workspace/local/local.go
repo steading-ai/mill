@@ -102,6 +102,11 @@ type Options struct {
 	// Log receives one summary line per verb, through the redactor. Nil
 	// discards them.
 	Log io.Writer
+	// Notices receives the workspace's own lines, through the redactor:
+	// today, that a run's steps have no systemd scope to be reaped by. It
+	// is apart from Log so that a worker can hear that without a line per
+	// verb. Nil discards them.
+	Notices io.Writer
 	// Signer is the mill's commit signing key. Nil means one generated
 	// under Root, which is what a development host wants; a deployment
 	// passes the account's own key.
@@ -146,8 +151,9 @@ type Workspace struct {
 	gitConfig string
 	egress    workspace.Egress
 
-	killOnce sync.Once
-	killMode killMode
+	killOnce      sync.Once
+	killMode      killMode
+	scopeNoExpand bool // scope mode only: this systemd-run takes --expand-environment=
 
 	stepMu sync.Mutex
 	step   *stepState
