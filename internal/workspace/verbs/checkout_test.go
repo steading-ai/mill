@@ -469,6 +469,50 @@ var _ = Describe("A checkout a session works in", Label("unit"), func() {
 		}),
 	)
 
+	Describe("a mill stopped while it gave back", func() {
+		// stopGiving leaves the checkout and the mill's directory as a mill
+		// killed partway through giving back would: its lock on the
+		// checkout's index still there, and its note of that lock.
+		stopGiving := func(ctx context.Context) {
+			GinkgoHelper()
+			lock, mark := in(".git/index.lock"), filepath.Join(filepath.Dir(clone), ".mill-clone", "giving")
+			kept := filepath.Join(GinkgoT().TempDir(), "lock")
+			var noted []byte
+			stopped, cancel := context.WithCancel(ctx)
+			defer cancel()
+			spawn.before = once("rev-list", func() {
+				Expect(os.Link(lock, kept)).To(Succeed())
+				var err error
+				noted, err = os.ReadFile(mark)
+				Expect(err).NotTo(HaveOccurred())
+				cancel()
+			})
+			write(in("work.txt"), "work\n")
+			_, _ = v.Git().Commit(stopped, workspace.CommitRequest{Message: "stopped"})
+			spawn.before = nil
+			Expect(noted).NotTo(BeEmpty())
+			Expect(os.Rename(kept, lock)).To(Succeed())
+			Expect(os.WriteFile(mark, noted, 0o600)).To(Succeed())
+		}
+
+		It("leaves no lock the session or the next verb trips on", func(ctx context.Context) {
+			stopGiving(ctx)
+			_, err := v.Git().Commit(ctx, workspace.CommitRequest{Message: "worked"})
+			Expect(err).NotTo(HaveOccurred())
+			runGit(clone, "add", "--all")
+			whole()
+		})
+
+		It("leaves alone a lock the session's own git took since", func(ctx context.Context) {
+			stopGiving(ctx)
+			Expect(os.Remove(in(".git/index.lock"))).To(Succeed())
+			write(in(".git/index.lock"), "")
+			_, err := v.Git().Commit(ctx, workspace.CommitRequest{Message: "worked"})
+			Expect(err).To(MatchError(ContainSubstring("index.lock")))
+			Expect(in(".git/index.lock")).To(BeAnExistingFile())
+		})
+	})
+
 	It("gives a later verb what a catch-up the session made refuse had fetched", func(ctx context.Context) {
 		theirs := commitOn(origin, "theirs.txt", "theirs")
 		spawn.before = once("merge", func() { commitOn(clone, "sessions.txt", "the session's") })

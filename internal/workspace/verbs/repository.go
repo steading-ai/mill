@@ -139,6 +139,9 @@ func (h Host) openRepository(ctx context.Context, checkout string, need use, clo
 	if err := r.prepare(ctx); err != nil {
 		return nil, err
 	}
+	if err := r.unlock(); err != nil {
+		return nil, err
+	}
 	// Refs and the index before the objects they name.
 	if err := r.takeState(need != history); err != nil {
 		return nil, err
@@ -786,12 +789,22 @@ func (r *repository) giveBack(ctx context.Context) (err error) {
 			err = fmt.Errorf("workspace: the checkout at %s: %w", r.checkout, err)
 		}
 	}()
-	const indexLock = ".git/index.lock"
 	lock, err := r.theirs.OpenFile(indexLock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = lock.Close(); _ = r.theirs.Remove(indexLock) }()
+	held, err := lock.Stat()
+	if err == nil {
+		err = os.WriteFile(filepath.Join(r.dir, givingMark), []byte(fileID(held)), 0o600)
+	}
+	defer func() {
+		_ = lock.Close()
+		_ = r.theirs.Remove(indexLock)
+		_ = os.Remove(filepath.Join(r.dir, givingMark))
+	}()
+	if err != nil {
+		return err
+	}
 	theirs, err := refsIn(r.theirs, ".git", "refs")
 	if err != nil {
 		return err
@@ -908,6 +921,41 @@ func (r *repository) giveBack(ctx context.Context) (err error) {
 	return errors.Join(
 		r.theirs.Chtimes(indexLock, info.ModTime(), info.ModTime()),
 		r.theirs.Rename(indexLock, ".git/index"))
+}
+
+const (
+	// indexLock is the lock git's own commands take, and giveBack with them.
+	indexLock = ".git/index.lock"
+	// givingMark, in the mill's directory, names the lock giveBack holds,
+	// so the lock of a mill stopped in giveBack is known for its own.
+	givingMark = "giving"
+)
+
+// fileID tells one file from every other on the host.
+func fileID(info fs.FileInfo) string {
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		return fmt.Sprint(stat.Dev, " ", stat.Ino)
+	}
+	return ""
+}
+
+// unlock removes the lock a mill stopped in giveBack left in the checkout,
+// and no other: one the session's git holds is a different file.
+func (r *repository) unlock() error {
+	mark := filepath.Join(r.dir, givingMark)
+	id, err := os.ReadFile(mark) //nolint:gosec // the mill's own directory
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info, err := r.theirs.Lstat(indexLock); err == nil && len(id) > 0 && fileID(info) == string(id) {
+		if err := r.theirs.Remove(indexLock); err != nil {
+			return err
+		}
+	}
+	return os.Remove(mark)
 }
 
 // namedIn are the object names a file of merge state holds, one a line.
