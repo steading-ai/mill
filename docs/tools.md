@@ -958,7 +958,10 @@ mill#18 run 01M23T405PB1AG13CAJBN37V0F
 ```
 
 `tree` is what `git status` says: `clean`, or `dirty (n changed)`, which is
-the same question the `clean-tree` check asks. `socket` is present while a
+the same question the `clean-tree` check asks. Mill asks it of its own copy of
+the repository, beside the checkout: the checkout's `.git` is the session's,
+so run git in `path` only if you trust what ran there
+([sandbox.md](sandbox.md) §Verbs). `socket` is present while a
 worker holds the workspace open and absent once it has let go. `retained` is
 the run's own status, which is the whole of the rule.
 

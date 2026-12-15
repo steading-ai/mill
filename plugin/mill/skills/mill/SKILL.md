@@ -117,6 +117,12 @@ below, from the last step that closed on evidence — and what the session
 **commits**. Everything else under `/home/agent`, `/tmp` and the root is
 gone.
 
+The git verbs (`git.status`, `git.commit`, `git.push` and the rest) run on
+the host, in the mill's own copy of the repository, not in `/work/.git`. What
+`.git/config` and `.git/hooks` say does not apply to them. So Git LFS does
+not work through them: `git.commit` stores an LFS file's content, not a
+pointer, and `git.status` lists checked-out LFS files as modified.
+
 This skill is mounted read-only at `~/.claude/skills/mill`; the rest of
 `~/.claude` is yours to write. `VERSION` beside this file is the version of
 the mill worker that started the run, as `mill version` prints it.

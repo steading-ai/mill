@@ -92,7 +92,7 @@ func adrBody(name string) string {
 }
 
 var _ = Describe("The architecture decision records", Label("unit"), func() {
-	It("numbers twenty of them, 001 through 020", func() {
+	It("numbers twenty-one of them, 001 through 021", func() {
 		names := adrFiles()
 
 		var numbers []string
@@ -104,7 +104,7 @@ var _ = Describe("The architecture decision records", Label("unit"), func() {
 			"001", "002", "003", "004", "005", "006",
 			"007", "008", "009", "010", "011", "012",
 			"013", "014", "015", "016", "017", "018",
-			"019", "020",
+			"019", "020", "021",
 		}))
 	})
 
