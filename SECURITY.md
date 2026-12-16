@@ -8,8 +8,4 @@ It isn't built to run untrusted repositories or work on any backend. The local b
 
 ## Reporting
 
-Open an issue. Say who can do what, what they need first, and how you showed it. If it breaks containment as described above, say so.
-
-If you found a real credential exposed, don't paste it. Tell a maintainer directly.
-
-This changes when mill takes on untrusted work: that needs a private reporting channel first.
+Follow Steading's [contributing page](https://github.com/steading-ai/wiki/blob/main/pages/contributing.md). Say who can do what, what they need first, how you showed it, and whether it breaks containment as described above.
