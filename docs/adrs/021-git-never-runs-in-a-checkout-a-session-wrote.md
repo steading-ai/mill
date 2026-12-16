@@ -63,8 +63,6 @@ Chosen option: **a repository of the mill's own beside the checkout**. Each chec
 
 Related: [ADR-012](012-workspace-exec-is-the-chokepoint.md), since host git still spawns through the workspace's execer, and [ADR-018](018-a-runs-sandbox-is-a-systemd-nspawn-machine.md), whose "no credential in the machine" this keeps true for git.
 
-## Addendum (2026-12-15): what this boundary is for
+## Addendum (2026-12-15)
 
-[ADR-018](018-a-runs-sandbox-is-a-systemd-nspawn-machine.md) sets the threat model: containment, not an adversary, until multi-tenancy. This record stays inside that. It keeps a session that goes wrong (a mistake, a bad instruction, something it read and believed) away from mill's credentials, which a session is never supposed to hold ([core principle 9](../core-principles.md#9-a-session-never-sees-a-credential-it-could-keep)).
-
-It doesn't make mill safe for untrusted repositories or work. An `nspawn` machine shares the host's kernel, so don't run those through mill. Running them is a job for a VM, which is still ahead ([Roadmap](../roadmap.md)). Where the decision drivers above call the machine backend a boundary, read it as that goal of containment.
+The threat model is still [ADR-018](018-a-runs-sandbox-is-a-systemd-nspawn-machine.md)'s: containment, not an adversary. This boundary keeps a session that goes wrong away from mill's credentials. It doesn't make mill safe for untrusted repositories, so don't run them.
