@@ -5,6 +5,7 @@
 system_extra = """
 Write for someone who installs and runs mill. Lead with what changes for them: the CLI and its commands, the service and the worker, workflows and their steps, the sandbox a run works in, configuration, and how mill is installed and verified: the rpm, the image, the compose file, Homebrew and mise.
 Put internal work last, in one short section: CI, specs, tooling, refactoring, the build harness, and design documents. Leave it out when a release has nothing else to say about it.
+For a security fix, say what was possible, what it took and which versions had it, and scope it to SECURITY.md: mill isn't built for untrusted work. Don't carry over urgency or tell readers to rotate credentials unless a maintainer's own words in the release ask for it.
 """
 
 context = """

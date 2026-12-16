@@ -58,6 +58,7 @@ compose.yaml          PostgreSQL for local development; .env.example seeds .env
 
 ## Where to look first
 
+- **What mill defends against** — `SECURITY.md`. Read it before calling anything a vulnerability.
 - **What mill is and is not** — `docs/prd.md` §1–§3, then `docs/core-principles.md`. The principles have teeth.
 - **The model you are implementing** — `docs/domain-model.md`. Run, workflow, step, session, evidence, gate, workspace, principal.
 - **How the pieces fit** — `docs/architecture.md`: two faces, the request path, the harness adapter, the workspace socket, identity, failure.
