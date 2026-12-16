@@ -8,4 +8,4 @@ It isn't built to run untrusted repositories or work on any backend. The local b
 
 ## Reporting
 
-Follow Steading's [contributing page](https://github.com/steading-ai/wiki/blob/main/pages/contributing.md). Say who can do what, what they need first, how you showed it, and whether it breaks containment as described above.
+Open an issue. Mill is small and early, so there's no private reporting process. Say who can do what, what they need first, how you showed it, and whether it breaks containment as described above. Don't paste real credentials.
