@@ -59,7 +59,7 @@ jobs:
 
       # No cache: what this job builds is published, so it restores
       # nothing an earlier run could have written.
-      - uses: jdx/mise-action@v5.6.0
+      - uses: jdx/mise-action@v5.6.1
         with:
           cache: false
 
@@ -360,7 +360,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: jdx/mise-action@v5.6.0
+      - uses: jdx/mise-action@v5.6.1
         with:
           install_args: crane
           cache: false

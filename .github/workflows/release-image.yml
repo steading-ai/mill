@@ -96,7 +96,7 @@ jobs:
           test "$reported" = "mill version $VERSION" ||
             { echo "::error::the image reports '$reported', not 'mill version $VERSION'"; exit 1; }
 
-      - uses: jdx/mise-action@v5.6.0
+      - uses: jdx/mise-action@v5.6.1
         with:
           install_args: syft
           cache: false

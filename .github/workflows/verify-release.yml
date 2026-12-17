@@ -227,7 +227,7 @@ jobs:
     steps:
       # mise alone: there is no checkout, so nothing of this repository is
       # on the runner but what a release hands out.
-      - uses: jdx/mise-action@v5.6.0
+      - uses: jdx/mise-action@v5.6.1
         with:
           install: false
           cache: false
