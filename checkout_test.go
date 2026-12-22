@@ -31,7 +31,7 @@ func checkout() string {
 }
 
 // repoCheckout is checkout, made a git repository with no commits. make lint
-// runs jactionlint, which finds the workflows and their actions.lock from
+// runs arbitre, which finds the workflows and their actions.lock from
 // the repository root and refuses to run outside one. The repository holds
 // no history, so nothing the Makefile reads from git changes.
 func repoCheckout() string {
