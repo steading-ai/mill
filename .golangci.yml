@@ -18,6 +18,10 @@ linters:
     - unconvert
     - unparam
   settings:
+    misspell:
+      # arbitre is the workflow linter, not a misspelled arbiter.
+      ignore-rules:
+        - arbitre
     # The store is reached through the domain layer, never around it.
     depguard:
       rules:
