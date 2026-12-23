@@ -136,6 +136,18 @@ var _ = Describe("The forge registry", Label("unit"), func() {
 			Kind: forge.KindGitLab, BaseURL: "https://gitlab.example.test",
 			Path: "group/thing", CloneURL: "https://gitlab.example.test/group/thing.git",
 		}),
+		Entry("a trailing slash after the suffix", "https://gitlab.example.test/group/thing.git/", forge.Repo{
+			Kind: forge.KindGitLab, BaseURL: "https://gitlab.example.test",
+			Path: "group/thing", CloneURL: "https://gitlab.example.test/group/thing.git",
+		}),
+		Entry("an uppercase host", "https://GitLab.Example.Test/group/thing.git", forge.Repo{
+			Kind: forge.KindGitLab, BaseURL: "https://gitlab.example.test",
+			Path: "group/thing", CloneURL: "https://gitlab.example.test/group/thing.git",
+		}),
+		Entry("an SSH URL with sshd's port", "ssh://git@gitlab.example.test:2222/group/thing.git", forge.Repo{
+			Kind: forge.KindGitLab, BaseURL: "https://gitlab.example.test",
+			Path: "group/thing", CloneURL: "https://gitlab.example.test/group/thing.git",
+		}),
 		Entry("github, which is a kind and not an implementation", "https://github.com/steading-ai/mill.git", forge.Repo{
 			Kind: forge.KindGitHub, BaseURL: "https://github.com",
 			Path: "steading-ai/mill", CloneURL: "https://github.com/steading-ai/mill.git",
