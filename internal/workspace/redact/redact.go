@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -102,6 +103,72 @@ func (r *Redactor) String(s string) string {
 		s = strings.ReplaceAll(s, value, Mask)
 	}
 	return s
+}
+
+// boundary is the last place at or before cut where text can be divided and
+// each side scrubbed alone: inside neither a registered value nor a rune.
+func (r *Redactor) boundary(text string, cut int) int {
+	for {
+		start := r.valueAcross(text, cut)
+		for start > 0 && start < len(text) && !utf8.RuneStart(text[start]) {
+			start--
+		}
+		if start == cut {
+			return cut
+		}
+		cut = start
+	}
+}
+
+// lineBoundary is the end of the last line of text that can be scrubbed apart
+// from what follows it, including what has yet to arrive, or 0 when no line
+// can.
+func (r *Redactor) lineBoundary(text string) int {
+	cut := strings.LastIndexByte(text, '\n') + 1
+	for {
+		start := min(r.valueAcross(text, cut), r.valueArriving(text, cut))
+		if start == cut {
+			return cut
+		}
+		cut = strings.LastIndexByte(text[:start], '\n') + 1
+	}
+}
+
+// valueArriving is where the end of text, from before cut, matches the start
+// of a registered value whose rest has yet to arrive, or cut when nowhere
+// does.
+func (r *Redactor) valueArriving(text string, cut int) int {
+	if r == nil {
+		return cut
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	first := cut
+	for _, value := range r.values {
+		for start := max(0, len(text)-len(value)+1); start < first; start++ {
+			if strings.HasPrefix(value, text[start:]) {
+				first = start
+			}
+		}
+	}
+	return first
+}
+
+// valueAcross is where a registered value that begins before cut and ends
+// after it starts, or cut when there is none.
+func (r *Redactor) valueAcross(text string, cut int) int {
+	if r == nil {
+		return cut
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, value := range r.values {
+		from, to := max(0, cut-len(value)+1), min(len(text), cut+len(value)-1)
+		if i := strings.Index(text[from:to], value); i >= 0 {
+			return from + i
+		}
+	}
+	return cut
 }
 
 // Bytes scrubs every registered value out of b, returning a new slice.
@@ -238,16 +305,17 @@ func NewChunker(r *Redactor) *Chunker {
 }
 
 // Write returns the complete, redacted lines newly available in data,
-// holding back whatever follows the last newline until it arrives. It
-// returns nil when data completed no line.
+// holding back whatever follows the last newline until it arrives, and any
+// line a registered value that spans lines starts on until all of it has. It
+// returns nil when that leaves no line to release.
 func (c *Chunker) Write(data []byte) []byte {
 	c.partial = append(c.partial, data...)
-	end := bytes.LastIndexByte(c.partial, '\n')
-	if end < 0 {
+	end := c.redactor.lineBoundary(string(c.partial))
+	if end == 0 {
 		return nil
 	}
-	line := c.partial[:end+1]
-	c.partial = append([]byte(nil), c.partial[end+1:]...)
+	line := c.partial[:end]
+	c.partial = append([]byte(nil), c.partial[end:]...)
 	return c.redactor.Bytes(line)
 }
 
@@ -282,24 +350,22 @@ func NewDeltaHoldback(r *Redactor) *DeltaHoldback {
 
 // Add appends delta to blockID's accumulated text and returns the redacted
 // text ready to release. On final, everything held for blockID is released
-// and the block is forgotten; otherwise the last `holdLength` bytes stay
-// held back for the next call.
+// and the block is forgotten; otherwise at least the last `holdLength` bytes
+// stay held back for the next call.
+//
+// What is held is the text as it arrived. Masking it early would hide the
+// start of a longer value from the call that brings the rest of it.
 func (h *DeltaHoldback) Add(blockID, delta string, final bool) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	text := h.redactor.String(h.held[blockID] + delta)
+	text := h.held[blockID] + delta
 	if final {
 		delete(h.held, blockID)
-		return text
+		return h.redactor.String(text)
 	}
-	hold := h.holdLength()
-	if hold > 0 && len(text) <= hold {
-		h.held[blockID] = text
-		return ""
-	}
-	release := text[:len(text)-hold]
-	h.held[blockID] = text[len(text)-hold:]
-	return release
+	cut := h.redactor.boundary(text, max(0, len(text)-h.holdLength()))
+	h.held[blockID] = text[cut:]
+	return h.redactor.String(text[:cut])
 }
 
 // holdLength is one byte short of the longest registered value: enough that
