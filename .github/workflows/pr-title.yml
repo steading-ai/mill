@@ -1,0 +1,29 @@
+# main takes squash merges, so a pull request's title becomes the commit
+# subject release-please reads. A title it can't read is a change that
+# silently releases nothing.
+name: pr-title
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-title:
+    name: pr-title
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The title is a conventional commit
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|docs|chore|build|ci|perf|refactor|revert|style|test)(\([^()]+\))?!?: .+'
+          [[ "$TITLE" =~ $pattern ]] ||
+            { echo "::error::title the pull request as a conventional commit, such as 'fix(lease): release an expired lease'"; exit 1; }
