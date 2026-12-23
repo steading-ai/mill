@@ -127,6 +127,26 @@ func evidenceValue(e *millv1.Evidence) map[string]any {
 	}
 }
 
+// truth is what a condition comes to: no, yes, or unknown when it rests on
+// evidence that does not exist. The order is what makes `&&` the lesser of
+// two, `||` the greater, and `!` the negative, so an unknown survives negation
+// and only a condition that holds whatever the evidence says closes a gate.
+type truth int
+
+const (
+	no      truth = -1
+	unknown truth = 0
+	yes     truth = 1
+)
+
+// truthOf is a settled condition.
+func truthOf(b bool) truth {
+	if b {
+		return yes
+	}
+	return no
+}
+
 // evaluate reports whether a predicate holds in an environment. An empty
 // predicate never holds: a gate with no policy is a gate for a human.
 func evaluate(predicate string, env predicateEnv) (bool, error) {
@@ -146,7 +166,7 @@ func evaluate(predicate string, env predicateEnv) (bool, error) {
 	if p.next != len(p.tokens) {
 		return false, fmt.Errorf("gate predicate %q: unexpected %q", predicate, p.tokens[p.next])
 	}
-	return value, nil
+	return value == yes, nil
 }
 
 // lex splits a predicate into words, operators and grouping. Quoted strings
@@ -219,55 +239,55 @@ func (p *parser) take(token string) bool {
 }
 
 // expression is a disjunction, the loosest binding.
-func (p *parser) expression() (bool, error) {
+func (p *parser) expression() (truth, error) {
 	value, err := p.conjunction()
 	if err != nil {
-		return false, err
+		return unknown, err
 	}
 	for p.take("||") {
 		right, err := p.conjunction()
 		if err != nil {
-			return false, err
+			return unknown, err
 		}
-		value = value || right
+		value = max(value, right)
 	}
 	return value, nil
 }
 
 // conjunction binds tighter than `||`.
-func (p *parser) conjunction() (bool, error) {
+func (p *parser) conjunction() (truth, error) {
 	value, err := p.unary()
 	if err != nil {
-		return false, err
+		return unknown, err
 	}
 	for p.take("&&") {
 		right, err := p.unary()
 		if err != nil {
-			return false, err
+			return unknown, err
 		}
-		value = value && right
+		value = min(value, right)
 	}
 	return value, nil
 }
 
 // unary is a negation or a primary.
-func (p *parser) unary() (bool, error) {
+func (p *parser) unary() (truth, error) {
 	if p.take("!") {
 		value, err := p.unary()
-		return !value, err
+		return -value, err
 	}
 	return p.primary()
 }
 
 // primary is a parenthesised expression or a comparison.
-func (p *parser) primary() (bool, error) {
+func (p *parser) primary() (truth, error) {
 	if p.take("(") {
 		value, err := p.expression()
 		if err != nil {
-			return false, err
+			return unknown, err
 		}
 		if !p.take(")") {
-			return false, fmt.Errorf("gate predicate: expected ) at %q", p.peek())
+			return unknown, fmt.Errorf("gate predicate: expected ) at %q", p.peek())
 		}
 		return value, nil
 	}
@@ -276,25 +296,25 @@ func (p *parser) primary() (bool, error) {
 
 // comparison is one operand, optionally compared against another. A bare
 // operand is true only when it is the literal `true`.
-func (p *parser) comparison() (bool, error) {
+func (p *parser) comparison() (truth, error) {
 	left, err := p.operand()
 	if err != nil {
-		return false, err
+		return unknown, err
 	}
 	switch op := p.peek(); op {
 	case "==", "!=", "<", "<=", ">", ">=":
 		p.next++
 		right, err := p.operand()
 		if err != nil {
-			return false, err
+			return unknown, err
 		}
 		return compare(left, op, right)
 	default:
-		truth, ok := left.(bool)
+		holds, ok := left.(bool)
 		if !ok {
-			return false, fmt.Errorf("gate predicate: %v is not a condition", left)
+			return unknown, fmt.Errorf("gate predicate: %v is not a condition", left)
 		}
-		return truth, nil
+		return truthOf(holds), nil
 	}
 }
 
@@ -437,15 +457,18 @@ func (p *parser) lookup(name string) any {
 }
 
 // compare applies one operator to two operands. Tiers compare by rank,
-// numbers numerically, strings by equality only, and undefined equals
-// nothing.
-func compare(left any, op string, right any) (bool, error) {
-	if _, ok := left.(undefined); ok {
-		return op == "!=", nil
+// numbers numerically, strings by equality only, and a comparison with
+// undefined is unknown.
+func compare(left any, op string, right any) (truth, error) {
+	if left == (undefined{}) || right == (undefined{}) {
+		return unknown, nil
 	}
-	if _, ok := right.(undefined); ok {
-		return op == "!=", nil
-	}
+	holds, err := compareDefined(left, op, right)
+	return truthOf(holds), err
+}
+
+// compareDefined is [compare] over two operands that both exist.
+func compareDefined(left any, op string, right any) (bool, error) {
 	if tier, ok := left.(tierValue); ok {
 		return compareTier(tier, op, right)
 	}
@@ -459,6 +482,9 @@ func compare(left any, op string, right any) (bool, error) {
 			return false, fmt.Errorf("gate predicate: %v is not a number", right)
 		}
 		return ordered(a, b, op)
+	}
+	if _, ok := right.(float64); ok {
+		return false, fmt.Errorf("gate predicate: %v is not a number", left)
 	}
 	a, b := fmt.Sprint(left), fmt.Sprint(right)
 	switch op {
