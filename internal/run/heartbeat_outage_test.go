@@ -7,7 +7,6 @@ package run
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,6 +15,8 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	connectv2 "connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	skiftv1 "github.com/steading-ai/skift/gen/skift/v1"
@@ -37,16 +38,18 @@ var _ = Describe("A heartbeat through a skift outage", Label("unit"), func() {
 	)
 
 	down := func(context.Context) error {
-		return connect.NewError(connect.CodeUnavailable, errors.New("connection refused"))
+		return connectv2.NewError(connectv2.CodeUnavailable, "connection refused")
 	}
 	fenced := func(context.Context) error {
-		return connect.NewError(connect.CodeFailedPrecondition, errors.New("lease lease-1: not live"))
+		return connectv2.NewError(connectv2.CodeFailedPrecondition, "lease lease-1: not live")
 	}
 
 	BeforeEach(func() {
 		work = &heartbeatScript{ttl: ttl}
 		mux := http.NewServeMux()
-		mux.Handle(skiftv1connect.NewWorkServiceHandler(work))
+		served := connectv2.NewServer()
+		skiftv1connect.RegisterWorkServiceHandler(served, work)
+		connecthttp.Mount(mux, served)
 		server := httptest.NewServer(mux)
 		DeferCleanup(server.Close)
 
@@ -159,7 +162,7 @@ var _ = Describe("A heartbeat through a skift outage", Label("unit"), func() {
 
 	It("stops the step at once when skift answers and refuses", func() {
 		work.answer = func(context.Context) error {
-			return connect.NewError(connect.CodePermissionDenied, errors.New("not yours"))
+			return connectv2.NewError(connectv2.CodePermissionDenied, "not yours")
 		}
 		h := start()
 
@@ -179,12 +182,12 @@ type heartbeatScript struct {
 	calls  atomic.Int64
 }
 
-func (w *heartbeatScript) Heartbeat(ctx context.Context, _ *connect.Request[skiftv1.HeartbeatRequest]) (*connect.Response[skiftv1.HeartbeatResponse], error) {
+func (w *heartbeatScript) Heartbeat(ctx context.Context, _ *skiftv1.HeartbeatRequest) (*skiftv1.HeartbeatResponse, error) {
 	w.calls.Add(1)
 	if err := w.answer(ctx); err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&skiftv1.HeartbeatResponse{
+	return &skiftv1.HeartbeatResponse{
 		Lease: &skiftv1.Lease{Id: "lease-1", ExpiresAt: timestamppb.New(time.Now().Add(w.ttl))},
-	}), nil
+	}, nil
 }

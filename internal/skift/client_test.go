@@ -5,7 +5,6 @@ import (
 	"errors"
 	"time"
 
-	"connectrpc.com/connect"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -45,9 +44,9 @@ var _ = Describe("The skift client", Label(testsupport.DBLabel), func() {
 		})
 
 		It("carries the project the node was claimed in, with the repository it delivers to", func() {
-			_, err := f.graph.UpdateProject(ctx, connect.NewRequest(&skiftv1.UpdateProjectRequest{
+			_, err := f.graph.UpdateProject(ctx, &skiftv1.UpdateProjectRequest{
 				RequestId: "mill-spec-vcs-url", Project: projectSlug, VcsUrl: ptr("https://gitlab.example.test/group/thing.git"),
-			}))
+			})
 			Expect(err).NotTo(HaveOccurred())
 			ref := f.node(ctx, "delivered", "body", skiftv1.AssigneeKind_ASSIGNEE_KIND_UNSPECIFIED)
 
@@ -156,14 +155,14 @@ var _ = Describe("The skift client", Label(testsupport.DBLabel), func() {
 			// applies no gate veto to a user. The refusal above is
 			// therefore mill's own discipline, which is only worth
 			// asserting beside the proof that skift permits the act.
-			_, err := f.graph.ApplyPatch(ctx, connect.NewRequest(&skiftv1.ApplyPatchRequest{
+			_, err := f.graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
 				RequestId: "spec-complete-gate",
 				Project:   f.project,
 				Ops: []*skiftv1.PatchOp{{Op: &skiftv1.PatchOp_CompleteNode{CompleteNode: &skiftv1.CompleteNodeOp{
 					Node:   gate,
 					Result: &skiftv1.Result{Body: "approved"},
 				}}}},
-			}))
+			})
 			Expect(err).NotTo(HaveOccurred())
 		})
 	})
@@ -281,9 +280,9 @@ var _ = Describe("The skift client", Label(testsupport.DBLabel), func() {
 
 	Describe("Projects, for the reconciliation sweep", func() {
 		It("reads its own project by slug, with the repository it delivers to", func() {
-			_, err := f.graph.UpdateProject(ctx, connect.NewRequest(&skiftv1.UpdateProjectRequest{
+			_, err := f.graph.UpdateProject(ctx, &skiftv1.UpdateProjectRequest{
 				RequestId: "mill-spec-vcs-url-get", Project: projectSlug, VcsUrl: ptr("https://gitlab.example.test/group/own.git"),
-			}))
+			})
 			Expect(err).NotTo(HaveOccurred())
 
 			project, err := f.mill.GetProject(ctx)
@@ -293,9 +292,9 @@ var _ = Describe("The skift client", Label(testsupport.DBLabel), func() {
 		})
 
 		It("lists the active projects, archives one by slug, and says delete is not offered", func() {
-			_, err := f.graph.CreateProject(ctx, connect.NewRequest(&skiftv1.CreateProjectRequest{
+			_, err := f.graph.CreateProject(ctx, &skiftv1.CreateProjectRequest{
 				RequestId: "mill-spec-scratch", Title: "scratch", Slug: "mill-acceptance-x-0badcafe",
-			}))
+			})
 			Expect(err).NotTo(HaveOccurred())
 
 			projects, err := f.mill.ListProjects(ctx)

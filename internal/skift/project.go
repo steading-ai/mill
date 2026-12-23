@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"connectrpc.com/connect"
-
 	skiftv1 "github.com/steading-ai/skift/gen/skift/v1"
 )
 
@@ -20,11 +18,11 @@ import (
 // GetProject reads this client's project in full: the slug a bare reference
 // resolves in, and the repository it delivers to.
 func (c *Client) GetProject(ctx context.Context) (*skiftv1.Project, error) {
-	res, err := c.graph.GetProject(ctx, connect.NewRequest(&skiftv1.GetProjectRequest{Project: c.project}))
+	res, err := c.graph.GetProject(ctx, &skiftv1.GetProjectRequest{Project: c.project})
 	if err != nil {
 		return nil, wrap("skift: get project "+c.project, err)
 	}
-	return res.Msg.GetProject(), nil
+	return res.GetProject(), nil
 }
 
 // ProjectNamed reads one project by slug, whichever project this client
@@ -32,11 +30,11 @@ func (c *Client) GetProject(ctx context.Context) (*skiftv1.Project, error) {
 // node reference is stored qualified, and the repository its branch is
 // closed on is that project's, not the worker's (docs/ledger.md §Sweep).
 func (c *Client) ProjectNamed(ctx context.Context, slug string) (*skiftv1.Project, error) {
-	res, err := c.graph.GetProject(ctx, connect.NewRequest(&skiftv1.GetProjectRequest{Project: slug}))
+	res, err := c.graph.GetProject(ctx, &skiftv1.GetProjectRequest{Project: slug})
 	if err != nil {
 		return nil, wrap("skift: get project "+slug, err)
 	}
-	return res.Msg.GetProject(), nil
+	return res.GetProject(), nil
 }
 
 // ListProjects is every active project the principal can see, across every
@@ -45,12 +43,12 @@ func (c *Client) ListProjects(ctx context.Context) ([]*skiftv1.Project, error) {
 	var projects []*skiftv1.Project
 	var token string
 	for {
-		res, err := c.graph.ListProjects(ctx, connect.NewRequest(&skiftv1.ListProjectsRequest{PageToken: token}))
+		res, err := c.graph.ListProjects(ctx, &skiftv1.ListProjectsRequest{PageToken: token})
 		if err != nil {
 			return nil, fmt.Errorf("skift: list projects: %w", err)
 		}
-		projects = append(projects, res.Msg.GetProjects()...)
-		token = res.Msg.GetNextPageToken()
+		projects = append(projects, res.GetProjects()...)
+		token = res.GetNextPageToken()
 		if token == "" {
 			return projects, nil
 		}
@@ -60,14 +58,14 @@ func (c *Client) ListProjects(ctx context.Context) ([]*skiftv1.Project, error) {
 // ArchiveProject makes a project read-only, under a request id that begins
 // `mill-` like every other write mill makes.
 func (c *Client) ArchiveProject(ctx context.Context, slug string) (*skiftv1.Project, error) {
-	res, err := c.graph.ArchiveProject(ctx, connect.NewRequest(&skiftv1.ArchiveProjectRequest{
+	res, err := c.graph.ArchiveProject(ctx, &skiftv1.ArchiveProjectRequest{
 		RequestId: nonce("archive-" + slug),
 		Project:   slug,
-	}))
+	})
 	if err != nil {
 		return nil, fmt.Errorf("skift: archive project %s: %w", slug, err)
 	}
-	return res.Msg.GetProject(), nil
+	return res.GetProject(), nil
 }
 
 // ErrNoProjectDelete is what DeleteProject answers while skift offers no

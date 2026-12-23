@@ -166,15 +166,15 @@ func start(ctx context.Context) *fixture {
 	f := &fixture{
 		skift:    service,
 		client:   skift.New(httpClient, service.BaseURL(), project, skift.WithAgentRef("spec@host"), skift.WithSessionRef("spec")),
-		graph:    skiftv1connect.NewGraphServiceClient(httpClient, service.BaseURL()),
+		graph:    skiftv1connect.NewGraphServiceClient(service.Conn()),
 		forge:    &fixtureForge{},
 		worker:   "spec@host",
 		redactor: redact.New(),
 	}
 
-	_, err := f.graph.CreateProject(ctx, connect.NewRequest(&skiftv1.CreateProjectRequest{
+	_, err := f.graph.CreateProject(ctx, &skiftv1.CreateProjectRequest{
 		RequestId: "mill-spec-project", Title: "mill specs", Slug: project,
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
 
 	f.db = pg.Database(ctx)
@@ -199,11 +199,11 @@ const secondProjectSlug = "millspec-second"
 // returns its slug.
 func (f *fixture) secondProject(ctx context.Context) string {
 	GinkgoHelper()
-	_, err := f.graph.CreateProject(ctx, connect.NewRequest(&skiftv1.CreateProjectRequest{
+	_, err := f.graph.CreateProject(ctx, &skiftv1.CreateProjectRequest{
 		RequestId: "mill-spec-second-project",
 		Title:     "mill specs (second)",
 		Slug:      secondProjectSlug,
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
 	return secondProjectSlug
 }
@@ -233,15 +233,15 @@ func (f *fixture) pushWorkflowFrom(ctx context.Context, dir string) *millv1.Work
 // node files the work the run is for and remembers its reference.
 func (f *fixture) node(ctx context.Context, title, body string) string {
 	GinkgoHelper()
-	res, err := f.graph.ApplyPatch(ctx, connect.NewRequest(&skiftv1.ApplyPatchRequest{
+	res, err := f.graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
 		RequestId: "spec-node-" + title,
 		Project:   project,
 		Ops: []*skiftv1.PatchOp{{Op: &skiftv1.PatchOp_CreateNode{CreateNode: &skiftv1.CreateNodeOp{
 			Title: title, Body: body,
 		}}}},
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
-	f.nodeRef = res.Msg.GetNodes()[0].GetReference()
+	f.nodeRef = res.GetNodes()[0].GetReference()
 	f.nodeTitle = title
 	return f.nodeRef
 }
@@ -251,13 +251,13 @@ func (f *fixture) node(ctx context.Context, title, body string) string {
 func (f *fixture) input(ctx context.Context, title, result string) string {
 	GinkgoHelper()
 	ref := f.node(ctx, title, "the predecessor's work order")
-	_, err := f.graph.ApplyPatch(ctx, connect.NewRequest(&skiftv1.ApplyPatchRequest{
+	_, err := f.graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
 		RequestId: "spec-done-" + title,
 		Project:   project,
 		Ops: []*skiftv1.PatchOp{{Op: &skiftv1.PatchOp_CompleteNode{CompleteNode: &skiftv1.CompleteNodeOp{
 			Node: ref, Result: &skiftv1.Result{Body: result},
 		}}}},
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
 	return ref
 }
@@ -265,13 +265,13 @@ func (f *fixture) input(ctx context.Context, title, result string) string {
 // blocks makes from a blocking predecessor of to.
 func (f *fixture) blocks(ctx context.Context, from, to string) {
 	GinkgoHelper()
-	_, err := f.graph.ApplyPatch(ctx, connect.NewRequest(&skiftv1.ApplyPatchRequest{
+	_, err := f.graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
 		RequestId: "spec-edge-" + from + to,
 		Project:   project,
 		Ops: []*skiftv1.PatchOp{{Op: &skiftv1.PatchOp_AddEdge{AddEdge: &skiftv1.AddEdgeOp{
 			From: from, To: to, Kind: skiftv1.EdgeKind_EDGE_KIND_BLOCKS,
 		}}}},
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
 }
 
@@ -357,12 +357,12 @@ func (f *fixture) attached() run.Workspaces {
 // claim it to end the run underneath.
 func (f *fixture) drop(ctx context.Context, ref string) {
 	GinkgoHelper()
-	_, err := f.graph.ApplyPatch(ctx, connect.NewRequest(&skiftv1.ApplyPatchRequest{
+	_, err := f.graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
 		RequestId: "spec-drop-" + ref, Project: project,
 		Ops: []*skiftv1.PatchOp{{Op: &skiftv1.PatchOp_DropNode{DropNode: &skiftv1.DropNodeOp{
 			Node: ref, Reason: skiftv1.DropReason_DROP_REASON_SUPERSEDED, Detail: "the spec filed it again",
 		}}}},
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
 }
 
@@ -789,23 +789,23 @@ func mustAbs(path string) string {
 
 // result is the node's result once skift says it is done.
 func (f *fixture) result(ctx context.Context) (*skiftv1.Result, error) {
-	res, err := f.graph.GetNode(ctx, connect.NewRequest(&skiftv1.GetNodeRequest{
+	res, err := f.graph.GetNode(ctx, &skiftv1.GetNodeRequest{
 		Project: project, Node: f.nodeRef, View: skiftv1.View_VIEW_FULL,
-	}))
+	})
 	if err != nil {
 		return nil, err
 	}
-	return res.Msg.GetResult(), nil
+	return res.GetResult(), nil
 }
 
 // leaseOf is the live lease on the node, or nothing.
 func (f *fixture) leaseOf(ctx context.Context) *skiftv1.Lease {
 	GinkgoHelper()
-	res, err := f.graph.GetNode(ctx, connect.NewRequest(&skiftv1.GetNodeRequest{
+	res, err := f.graph.GetNode(ctx, &skiftv1.GetNodeRequest{
 		Project: project, Node: f.nodeRef, View: skiftv1.View_VIEW_FULL,
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
-	return res.Msg.GetLease()
+	return res.GetLease()
 }
 
 // expire takes the node's lease away, which is what the run loop's next
@@ -855,12 +855,12 @@ func (f *fixture) cancelRun(ctx context.Context) error {
 // double what this returns.
 func (f *fixture) skiftUsage(ctx context.Context) map[string]int64 {
 	GinkgoHelper()
-	res, err := f.graph.GetNode(ctx, connect.NewRequest(&skiftv1.GetNodeRequest{
+	res, err := f.graph.GetNode(ctx, &skiftv1.GetNodeRequest{
 		Project: project, Node: f.nodeRef, View: skiftv1.View_VIEW_FULL,
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
 	totals := map[string]int64{}
-	for _, actual := range res.Msg.GetUsage().GetActual() {
+	for _, actual := range res.GetUsage().GetActual() {
 		totals[actual.GetModel()] += actual.GetInputTokens()
 	}
 	return totals
@@ -1072,12 +1072,12 @@ func (f *fixture) theGate(ctx context.Context) *skiftv1.Node {
 // comments are what the node carries, oldest first.
 func (f *fixture) comments(ctx context.Context) []string {
 	GinkgoHelper()
-	res, err := f.graph.GetNode(ctx, connect.NewRequest(&skiftv1.GetNodeRequest{
+	res, err := f.graph.GetNode(ctx, &skiftv1.GetNodeRequest{
 		Project: project, Node: f.nodeRef, View: skiftv1.View_VIEW_FULL,
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
-	bodies := make([]string, 0, len(res.Msg.GetComments()))
-	for _, comment := range res.Msg.GetComments() {
+	bodies := make([]string, 0, len(res.GetComments()))
+	for _, comment := range res.GetComments() {
 		bodies = append(bodies, comment.GetBody())
 	}
 	return bodies
@@ -1088,11 +1088,11 @@ func (f *fixture) comments(ctx context.Context) []string {
 // returns them.
 func (f *fixture) nodeArtifacts(ctx context.Context) []*skiftv1.Artifact {
 	GinkgoHelper()
-	res, err := f.graph.GetNode(ctx, connect.NewRequest(&skiftv1.GetNodeRequest{
+	res, err := f.graph.GetNode(ctx, &skiftv1.GetNodeRequest{
 		Project: project, Node: f.nodeRef, View: skiftv1.View_VIEW_FULL,
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
-	return res.Msg.GetArtifacts()
+	return res.GetArtifacts()
 }
 
 // approveGate is a person answering a gate out of band, by completing it —
@@ -1106,12 +1106,12 @@ func (f *fixture) nodeArtifacts(ctx context.Context) []*skiftv1.Artifact {
 // an [answerer] at the terminal.
 func (f *fixture) approveGate(ctx context.Context, ref string) {
 	GinkgoHelper()
-	_, err := f.graph.ApplyPatch(ctx, connect.NewRequest(&skiftv1.ApplyPatchRequest{
+	_, err := f.graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
 		RequestId: "spec-answer-" + ref, Project: project,
 		Ops: []*skiftv1.PatchOp{{Op: &skiftv1.PatchOp_CompleteNode{CompleteNode: &skiftv1.CompleteNodeOp{
 			Node: ref, Result: &skiftv1.Result{Body: "the spec says yes"},
 		}}}},
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
 }
 
@@ -1123,12 +1123,12 @@ func (f *fixture) approveGate(ctx context.Context, ref string) {
 // resumeGate's evidence.Verify call without reaching inside skift (mill#30).
 func (f *fixture) approveGateEmpty(ctx context.Context, ref string) {
 	GinkgoHelper()
-	_, err := f.graph.ApplyPatch(ctx, connect.NewRequest(&skiftv1.ApplyPatchRequest{
+	_, err := f.graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
 		RequestId: "spec-answer-empty-" + ref, Project: project,
 		Ops: []*skiftv1.PatchOp{{Op: &skiftv1.PatchOp_CompleteNode{CompleteNode: &skiftv1.CompleteNodeOp{
 			Node: ref, Result: &skiftv1.Result{Body: "   "},
 		}}}},
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
 }
 
@@ -1534,28 +1534,28 @@ func (f *fixture) reviewedFix(ctx context.Context, model string) string {
 // gatesOnNode is every user-assigned child of a named node.
 func (f *fixture) gatesOnNode(ctx context.Context, ref string) []*skiftv1.Node {
 	GinkgoHelper()
-	res, err := f.graph.ListNodes(ctx, connect.NewRequest(&skiftv1.ListNodesRequest{
+	res, err := f.graph.ListNodes(ctx, &skiftv1.ListNodesRequest{
 		Filter: &skiftv1.NodeFilter{
 			Projects:     []string{project},
 			Parent:       ref,
 			AssigneeKind: skiftv1.AssigneeKind_ASSIGNEE_KIND_USER,
 		},
 		View: skiftv1.View_VIEW_FULL,
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
-	return res.Msg.GetNodes()
+	return res.GetNodes()
 }
 
 // blockedBy is the id of every node with a blocks edge into the run's node.
 func (f *fixture) blockedBy(ctx context.Context) []string {
 	GinkgoHelper()
-	res, err := f.graph.GetNode(ctx, connect.NewRequest(&skiftv1.GetNodeRequest{
+	res, err := f.graph.GetNode(ctx, &skiftv1.GetNodeRequest{
 		Project: project, Node: f.nodeRef, View: skiftv1.View_VIEW_FULL,
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
 	var blockers []string
-	for _, edge := range res.Msg.GetEdges() {
-		if edge.GetKind() == skiftv1.EdgeKind_EDGE_KIND_BLOCKS && edge.GetTo() == res.Msg.GetNode().GetId() {
+	for _, edge := range res.GetEdges() {
+		if edge.GetKind() == skiftv1.EdgeKind_EDGE_KIND_BLOCKS && edge.GetTo() == res.GetNode().GetId() {
 			blockers = append(blockers, edge.GetFrom())
 		}
 	}

@@ -438,19 +438,19 @@ func alive(pid int) bool { return !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH
 // claimed reports whether skift still has a live lease on the node.
 func (r *signalled) claimed(ctx context.Context) bool {
 	GinkgoHelper()
-	res, err := r.g.graph.GetNode(ctx, connect.NewRequest(&skiftv1.GetNodeRequest{Project: skiftProject, Node: r.g.nodeRef}))
+	res, err := r.g.graph.GetNode(ctx, &skiftv1.GetNodeRequest{Project: skiftProject, Node: r.g.nodeRef})
 	Expect(err).NotTo(HaveOccurred())
-	return res.Msg.GetNode().GetClaimed()
+	return res.GetNode().GetClaimed()
 }
 
 // gateStatus is what skift says of the gate the run filed, which is the only
 // node in the project beside the run's own.
 func (r *signalled) gateStatus(ctx context.Context) skiftv1.Status {
 	GinkgoHelper()
-	res, err := r.g.graph.GetNode(ctx, connect.NewRequest(&skiftv1.GetNodeRequest{Project: skiftProject, Node: skiftProject + "#2"}))
+	res, err := r.g.graph.GetNode(ctx, &skiftv1.GetNodeRequest{Project: skiftProject, Node: skiftProject + "#2"})
 	Expect(err).NotTo(HaveOccurred())
-	Expect(res.Msg.GetNode().GetAssigneeKind()).To(Equal(skiftv1.AssigneeKind_ASSIGNEE_KIND_USER))
-	return res.Msg.GetNode().GetStatus()
+	Expect(res.GetNode().GetAssigneeKind()).To(Equal(skiftv1.AssigneeKind_ASSIGNEE_KIND_USER))
+	return res.GetNode().GetStatus()
 }
 
 func (r *signalled) inspect(ctx context.Context) *millv1.InspectResponse {

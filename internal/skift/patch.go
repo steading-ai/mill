@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 
-	"connectrpc.com/connect"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	skiftv1 "github.com/steading-ai/skift/gen/skift/v1"
@@ -23,17 +22,17 @@ func (c *Client) ApplyPatch(ctx context.Context, requestID, leaseID string, ops 
 	if err := c.refuseGateWrites(ctx, ops); err != nil {
 		return nil, err
 	}
-	res, err := c.graph.ApplyPatch(ctx, connect.NewRequest(&skiftv1.ApplyPatchRequest{
+	res, err := c.graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
 		RequestId: requestID,
 		Project:   c.project,
 		LeaseId:   leaseID,
 		Ops:       ops,
 		View:      skiftv1.View_VIEW_REFS,
-	}))
+	})
 	if err != nil {
 		return nil, wrap("skift: apply patch", err)
 	}
-	return res.Msg, nil
+	return res, nil
 }
 
 // refuseGateWrites is the enforcement of mill's five refusals. Each verb is
@@ -221,15 +220,15 @@ func (c *Client) AttachText(ctx context.Context, requestID, leaseID, ref, name, 
 // Artifacts are what a node carries. The `artifact` verifier reads them:
 // evidence of that kind is a digest skift accepted, so skift is asked.
 func (c *Client) Artifacts(ctx context.Context, ref string) ([]*skiftv1.Artifact, error) {
-	res, err := c.graph.GetNode(ctx, connect.NewRequest(&skiftv1.GetNodeRequest{
+	res, err := c.graph.GetNode(ctx, &skiftv1.GetNodeRequest{
 		Project: c.project,
 		Node:    ref,
 		View:    skiftv1.View_VIEW_FULL,
-	}))
+	})
 	if err != nil {
 		return nil, fmt.Errorf("skift: get artifacts of %s: %w", ref, err)
 	}
-	return res.Msg.GetArtifacts(), nil
+	return res.GetArtifacts(), nil
 }
 
 // GateLabels are the labels mill puts on every gate it files: one saying
@@ -271,7 +270,7 @@ const GateLabel = "mill-gate"
 // that follows the answer, and a search for open gates alone would miss the
 // gate precisely when it is about to file a second.
 func (c *Client) Gates(ctx context.Context, parent string, labels ...string) ([]*skiftv1.Node, error) {
-	res, err := c.graph.ListNodes(ctx, connect.NewRequest(&skiftv1.ListNodesRequest{
+	res, err := c.graph.ListNodes(ctx, &skiftv1.ListNodesRequest{
 		Filter: &skiftv1.NodeFilter{
 			Projects:     []string{c.project},
 			Parent:       parent,
@@ -279,11 +278,11 @@ func (c *Client) Gates(ctx context.Context, parent string, labels ...string) ([]
 			Labels:       labels,
 		},
 		View: skiftv1.View_VIEW_FULL,
-	}))
+	})
 	if err != nil {
 		return nil, wrap("skift: list the gates on "+parent, err)
 	}
-	return res.Msg.GetNodes(), nil
+	return res.GetNodes(), nil
 }
 
 // HealingLabel marks every node this package files for a healing reconciler
@@ -379,16 +378,16 @@ func (c *Client) CommentFinding(ctx context.Context, requestID, ref, body string
 // matches a returned node back to a finding's key by scanning its labels for
 // the prefix [KeyLabel] produces.
 func (c *Client) Findings(ctx context.Context) ([]*skiftv1.Node, error) {
-	res, err := c.graph.ListNodes(ctx, connect.NewRequest(&skiftv1.ListNodesRequest{
+	res, err := c.graph.ListNodes(ctx, &skiftv1.ListNodesRequest{
 		Filter: &skiftv1.NodeFilter{
 			Projects: []string{c.project},
 			Labels:   []string{HealingLabel},
 			Status:   skiftv1.Status_STATUS_OPEN,
 		},
 		View: skiftv1.View_VIEW_FULL,
-	}))
+	})
 	if err != nil {
 		return nil, wrap("skift: list findings in "+c.project, err)
 	}
-	return res.Msg.GetNodes(), nil
+	return res.GetNodes(), nil
 }

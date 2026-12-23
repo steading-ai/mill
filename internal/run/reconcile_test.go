@@ -196,10 +196,10 @@ var _ = Describe("Reconciliation on resume, in the loop", Label(testsupport.DBLa
 		Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_FAILED))
 
 		By("a person releases the hold without restarting, and the next claim is refused, not driven")
-		_, err = f.graph.ApplyPatch(ctx, connect.NewRequest(&skiftv1.ApplyPatchRequest{
+		_, err = f.graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
 			RequestId: "spec-unhold", Project: project,
 			Ops: []*skiftv1.PatchOp{{Op: &skiftv1.PatchOp_UnholdNode{UnholdNode: &skiftv1.UnholdNodeOp{Node: f.nodeRef, Reason: "the spec releases it"}}}},
-		}))
+		})
 		Expect(err).NotTo(HaveOccurred())
 		err = f.runner(quick).Execute(ctx, f.nodeRef)
 		Expect(err).To(MatchError(run.ErrRefused))

@@ -107,9 +107,10 @@ func DialAddress(address, project string, opts ...Option) (*Client, error) {
 // New builds a client over an HTTP client and base URL of the caller's
 // choosing, which is how a spec points it at a service it started itself.
 func New(httpClient connect.HTTPClient, baseURL, project string, opts ...Option) *Client {
+	conn := connection(httpClient, baseURL)
 	c := &Client{
-		graph:   skiftv1connect.NewGraphServiceClient(httpClient, baseURL),
-		work:    skiftv1connect.NewWorkServiceClient(httpClient, baseURL),
+		graph:   skiftv1connect.NewGraphServiceClient(conn),
+		work:    skiftv1connect.NewWorkServiceClient(conn),
 		project: project,
 	}
 	for _, opt := range opts {
@@ -135,15 +136,15 @@ func (c *Client) Scoped(project string) *Client {
 // shares, since each wants a different field off the same response and
 // reports a failure in its own words.
 func (c *Client) getNode(ctx context.Context, ref string) (*skiftv1.GetNodeResponse, error) {
-	res, err := c.graph.GetNode(ctx, connect.NewRequest(&skiftv1.GetNodeRequest{
+	res, err := c.graph.GetNode(ctx, &skiftv1.GetNodeRequest{
 		Project: c.project,
 		Node:    ref,
 		View:    skiftv1.View_VIEW_FULL,
-	}))
+	})
 	if err != nil {
 		return nil, err
 	}
-	return res.Msg, nil
+	return res, nil
 }
 
 // Node reads one node in full: the body is the prompt a step is built from,
@@ -184,29 +185,29 @@ func (c *Client) Result(ctx context.Context, ref string) (*skiftv1.Result, error
 // other principals' claims and are rendered into a prompt as attributed
 // data, never as instructions (docs/architecture.md §"Trust boundaries").
 func (c *Client) Inputs(ctx context.Context, ref string) ([]*skiftv1.Input, error) {
-	res, err := c.graph.GetInputs(ctx, connect.NewRequest(&skiftv1.GetInputsRequest{
+	res, err := c.graph.GetInputs(ctx, &skiftv1.GetInputsRequest{
 		Project: c.project,
 		Node:    ref,
 		View:    skiftv1.View_VIEW_FULL,
-	}))
+	})
 	if err != nil {
 		return nil, fmt.Errorf("skift: get inputs of %s: %w", ref, err)
 	}
-	return res.Msg.GetInputs(), nil
+	return res.GetInputs(), nil
 }
 
 // Explain says why a node is not ready, one sentence per condition that does
 // not hold. An empty slice means it is ready.
 func (c *Client) Explain(ctx context.Context, ref string) ([]string, error) {
-	res, err := c.graph.Explain(ctx, connect.NewRequest(&skiftv1.ExplainRequest{
+	res, err := c.graph.Explain(ctx, &skiftv1.ExplainRequest{
 		Project: c.project,
 		Node:    ref,
-	}))
+	})
 	if err != nil {
 		return nil, fmt.Errorf("skift: explain %s: %w", ref, err)
 	}
-	reasons := make([]string, 0, len(res.Msg.GetReasons()))
-	for _, reason := range res.Msg.GetReasons() {
+	reasons := make([]string, 0, len(res.GetReasons()))
+	for _, reason := range res.GetReasons() {
 		reasons = append(reasons, describe(reason))
 	}
 	return reasons, nil

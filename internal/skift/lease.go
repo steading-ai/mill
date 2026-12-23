@@ -6,7 +6,6 @@ import (
 	"slices"
 	"time"
 
-	"connectrpc.com/connect"
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	skiftv1 "github.com/steading-ai/skift/gen/skift/v1"
@@ -86,18 +85,18 @@ func (c *Client) Claim(ctx context.Context, ref string) (*Claimed, error) {
 // the node the caller meant.
 func (c *Client) claimLabelled(ctx context.Context, label, nodeID string) (*Claimed, error) {
 	asked := time.Now()
-	res, err := c.work.ClaimNext(ctx, connect.NewRequest(&skiftv1.ClaimNextRequest{
+	res, err := c.work.ClaimNext(ctx, &skiftv1.ClaimNextRequest{
 		RequestId:  nonce("claim"),
 		Filter:     &skiftv1.NodeFilter{Projects: []string{c.project}, Labels: []string{label}},
 		Ttl:        durationOrNil(c.options.ttl),
 		Harness:    HarnessName,
 		AgentRef:   c.options.agentRef,
 		SessionRef: c.options.sessionRef,
-	}))
+	})
 	if err != nil {
 		return nil, wrap("skift: claim", err)
 	}
-	node, lease := res.Msg.GetNode(), res.Msg.GetLease()
+	node, lease := res.GetNode(), res.GetLease()
 	if node == nil || lease == nil {
 		return nil, &NotReadyError{Ref: nodeID}
 	}
@@ -108,32 +107,32 @@ func (c *Client) claimLabelled(ctx context.Context, label, nodeID string) (*Clai
 		_ = c.Release(ctx, lease.GetId(), skiftv1.ReleaseReason_RELEASE_REASON_PREEMPTED, "mill: not the node asked for")
 		return nil, fmt.Errorf("skift: claim returned %s, not the node asked for", node.GetReference())
 	}
-	return &Claimed{Node: node, Lease: lease, Project: res.Msg.GetProject(), Asked: asked}, nil
+	return &Claimed{Node: node, Lease: lease, Project: res.GetProject(), Asked: asked}, nil
 }
 
 // Heartbeat renews a lease. A refusal is [ErrFenced]: the lease expired and
 // somebody else holds the node, which is the signal to stop.
 func (c *Client) Heartbeat(ctx context.Context, leaseID string, ttl time.Duration) (*skiftv1.Lease, error) {
-	res, err := c.work.Heartbeat(ctx, connect.NewRequest(&skiftv1.HeartbeatRequest{
+	res, err := c.work.Heartbeat(ctx, &skiftv1.HeartbeatRequest{
 		RequestId: nonce("heartbeat"),
 		LeaseId:   leaseID,
 		Ttl:       durationOrNil(ttl),
-	}))
+	})
 	if err != nil {
 		return nil, wrap("skift: heartbeat", err)
 	}
-	return res.Msg.GetLease(), nil
+	return res.GetLease(), nil
 }
 
 // Release ends a lease with a reason. There is no Release on the done path:
 // the completing patch releases the lease as part of itself.
 func (c *Client) Release(ctx context.Context, leaseID string, reason skiftv1.ReleaseReason, detail string) error {
-	_, err := c.work.Release(ctx, connect.NewRequest(&skiftv1.ReleaseRequest{
+	_, err := c.work.Release(ctx, &skiftv1.ReleaseRequest{
 		RequestId: nonce("release"),
 		LeaseId:   leaseID,
 		Reason:    reason,
 		Detail:    detail,
-	}))
+	})
 	return wrap("skift: release", err)
 }
 
@@ -153,7 +152,7 @@ type TokenCounts struct {
 // under. Skift sums records per attempt, and each report renews the lease,
 // so posting per step is both the contract's shape and a second heartbeat.
 func (c *Client) ReportUsage(ctx context.Context, leaseID, ref, model string, counts TokenCounts) error {
-	_, err := c.work.ReportUsage(ctx, connect.NewRequest(&skiftv1.ReportUsageRequest{
+	_, err := c.work.ReportUsage(ctx, &skiftv1.ReportUsageRequest{
 		RequestId:        nonce("usage"),
 		Project:          c.project,
 		LeaseId:          leaseID,
@@ -163,7 +162,7 @@ func (c *Client) ReportUsage(ctx context.Context, leaseID, ref, model string, co
 		OutputTokens:     counts.OutputTokens,
 		CacheReadTokens:  counts.CacheReadTokens,
 		CacheWriteTokens: counts.CacheWriteTokens,
-	}))
+	})
 	return wrap("skift: report usage", err)
 }
 
@@ -185,14 +184,14 @@ func durationOrNil(d time.Duration) *durationpb.Duration {
 // answer proves both that the service is there and that this account reaches
 // it as a principal.
 func (c *Client) Ready(ctx context.Context, projects []string, kind skiftv1.AssigneeKind) ([]*skiftv1.Node, error) {
-	res, err := c.work.Ready(ctx, connect.NewRequest(&skiftv1.ReadyRequest{
+	res, err := c.work.Ready(ctx, &skiftv1.ReadyRequest{
 		Filter: &skiftv1.NodeFilter{Projects: projects, AssigneeKind: kind},
 		View:   skiftv1.View_VIEW_REFS,
-	}))
+	})
 	if err != nil {
 		return nil, fmt.Errorf("skift: ready: %w", err)
 	}
-	return res.Msg.GetNodes(), nil
+	return res.GetNodes(), nil
 }
 
 // claimChunk bounds one ClaimNext request inside a longer wait. Skift
@@ -222,7 +221,7 @@ func (c *Client) ClaimNext(ctx context.Context, projects, labels []string, wait 
 	deadline := time.Now().Add(wait)
 	for {
 		asked := time.Now()
-		res, err := c.work.ClaimNext(ctx, connect.NewRequest(&skiftv1.ClaimNextRequest{
+		res, err := c.work.ClaimNext(ctx, &skiftv1.ClaimNextRequest{
 			RequestId: requestID,
 			Filter: &skiftv1.NodeFilter{
 				Projects:     projects,
@@ -234,12 +233,12 @@ func (c *Client) ClaimNext(ctx context.Context, projects, labels []string, wait 
 			Harness:    HarnessName,
 			AgentRef:   c.options.agentRef,
 			SessionRef: c.options.sessionRef,
-		}))
+		})
 		if err != nil {
 			return nil, wrap("skift: claim next", err)
 		}
-		if node, lease := res.Msg.GetNode(), res.Msg.GetLease(); node != nil && lease != nil {
-			return &Claimed{Node: node, Lease: lease, Project: res.Msg.GetProject(), Asked: asked}, nil
+		if node, lease := res.GetNode(), res.GetLease(); node != nil && lease != nil {
+			return &Claimed{Node: node, Lease: lease, Project: res.GetProject(), Asked: asked}, nil
 		}
 		if !time.Now().Before(deadline) {
 			return nil, nil

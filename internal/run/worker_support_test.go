@@ -72,13 +72,13 @@ func (f *fixture) userNode(ctx context.Context, title, body string) string {
 // helpers that read by reference read this one.
 func (f *fixture) createNode(ctx context.Context, op *skiftv1.CreateNodeOp) string {
 	GinkgoHelper()
-	res, err := f.graph.ApplyPatch(ctx, connect.NewRequest(&skiftv1.ApplyPatchRequest{
+	res, err := f.graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
 		RequestId: "spec-node-" + op.GetTitle(),
 		Project:   project,
 		Ops:       []*skiftv1.PatchOp{{Op: &skiftv1.PatchOp_CreateNode{CreateNode: op}}},
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
-	f.nodeRef = res.Msg.GetNodes()[0].GetReference()
+	f.nodeRef = res.GetNodes()[0].GetReference()
 	f.nodeTitle = op.GetTitle()
 	return f.nodeRef
 }
@@ -87,12 +87,12 @@ func (f *fixture) createNode(ctx context.Context, op *skiftv1.CreateNodeOp) stri
 // It is how a spec makes a blocked node ready.
 func (f *fixture) complete(ctx context.Context, ref string) {
 	GinkgoHelper()
-	_, err := f.graph.ApplyPatch(ctx, connect.NewRequest(&skiftv1.ApplyPatchRequest{
+	_, err := f.graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
 		RequestId: "spec-complete-" + ref, Project: project,
 		Ops: []*skiftv1.PatchOp{{Op: &skiftv1.PatchOp_CompleteNode{CompleteNode: &skiftv1.CompleteNodeOp{
 			Node: ref, Result: &skiftv1.Result{Body: "the spec finished it"},
 		}}}},
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
 }
 

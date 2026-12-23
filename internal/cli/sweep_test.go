@@ -63,12 +63,12 @@ var _ = Describe("mill sweep", Label(testsupport.DBLabel), func() {
 			r.run.GetId(), who.Username+"@"+host)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(tx.Commit(ctx)).To(Succeed())
-		_, err = g.graph.ApplyPatch(ctx, connect.NewRequest(&skiftv1.ApplyPatchRequest{
+		_, err = g.graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
 			RequestId: "cli-spec-drop", Project: skiftProject,
 			Ops: []*skiftv1.PatchOp{{Op: &skiftv1.PatchOp_DropNode{DropNode: &skiftv1.DropNodeOp{
 				Node: g.nodeRef, Reason: skiftv1.DropReason_DROP_REASON_SUPERSEDED, Detail: "the spec dropped it",
 			}}}},
-		}))
+		})
 		Expect(err).NotTo(HaveOccurred())
 	})
 
@@ -116,9 +116,9 @@ var _ = Describe("mill sweep", Label(testsupport.DBLabel), func() {
 	It("exits non-zero and leaves the run when it holds no forge credential to close the branch with", func() {
 		GinkgoT().Setenv("CREDENTIALS_DIRECTORY", "")
 		GinkgoT().Setenv("MILL_FORGE_TOKEN", "")
-		_, err := g.graph.UpdateProject(ctx, connect.NewRequest(&skiftv1.UpdateProjectRequest{
+		_, err := g.graph.UpdateProject(ctx, &skiftv1.UpdateProjectRequest{
 			RequestId: "cli-spec-vcs-url", Project: skiftProject, VcsUrl: new("https://github.com/octo-org/thing"),
-		}))
+		})
 		Expect(err).NotTo(HaveOccurred())
 
 		out, err := sweep(m)

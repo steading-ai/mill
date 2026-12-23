@@ -3,8 +3,6 @@ package skift
 import (
 	"context"
 
-	"connectrpc.com/connect"
-
 	skiftv1 "github.com/steading-ai/skift/gen/skift/v1"
 )
 
@@ -39,12 +37,12 @@ func (c *Client) AnswerGate(ctx context.Context, requestID, ref string, approve 
 			Result: result,
 		}}}
 	}
-	_, err := c.graph.ApplyPatch(ctx, connect.NewRequest(&skiftv1.ApplyPatchRequest{
+	_, err := c.graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
 		RequestId: requestID,
 		Project:   c.project,
 		Ops:       []*skiftv1.PatchOp{op},
 		View:      skiftv1.View_VIEW_REFS,
-	}))
+	})
 	return wrap("skift: answer gate "+ref, err)
 }
 

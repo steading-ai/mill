@@ -247,7 +247,7 @@ func (s *Store) lock(ctx context.Context, digest Digest) (func(), error) {
 		// flock cannot be interrupted; the lock, once granted, is released
 		// by the close that follows it.
 		go func() {
-			<-locked
+			<-locked //nolint:errcheck // nobody is left to tell; the file is closed either way
 			_ = file.Close()
 		}()
 		return nil, fmt.Errorf("image: waiting for the lock on %s: %w", path, ctx.Err())

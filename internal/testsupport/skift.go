@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	"github.com/jackc/pgx/v5"
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
@@ -229,6 +231,11 @@ func (d *Skift) HTTPClient() *http.Client {
 
 // BaseURL is what a Connect client is built against.
 func (d *Skift) BaseURL() string { return "http://skift" }
+
+// Conn is what a skift.v1 client of the spec's own is built against.
+func (d *Skift) Conn() *connect.Client {
+	return connect.NewClient(connecthttp.NewTransport(d.HTTPClient(), d.BaseURL()))
+}
 
 // seedSkift inserts the organization, the principal, and the unix identity
 // this process's uid resolves to. Skift has no bootstrap command; its own

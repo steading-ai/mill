@@ -10,7 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"connectrpc.com/connect"
+	connectv2 "connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	skiftv1 "github.com/steading-ai/skift/gen/skift/v1"
@@ -30,7 +31,9 @@ var _ = Describe("Stopping a run whose walk finished", Label("unit"), func() {
 	BeforeEach(func() {
 		releases = &releaseRecorder{}
 		mux := http.NewServeMux()
-		mux.Handle(skiftv1connect.NewWorkServiceHandler(releases))
+		served := connectv2.NewServer()
+		skiftv1connect.RegisterWorkServiceHandler(served, releases)
+		connecthttp.Mount(mux, served)
 		server := httptest.NewServer(mux)
 		DeferCleanup(server.Close)
 
@@ -74,11 +77,11 @@ type releaseRecorder struct {
 	seen []string
 }
 
-func (r *releaseRecorder) Release(_ context.Context, req *connect.Request[skiftv1.ReleaseRequest]) (*connect.Response[skiftv1.ReleaseResponse], error) {
+func (r *releaseRecorder) Release(_ context.Context, req *skiftv1.ReleaseRequest) (*skiftv1.ReleaseResponse, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.seen = append(r.seen, req.Msg.GetReason().String()+": "+req.Msg.GetDetail())
-	return connect.NewResponse(&skiftv1.ReleaseResponse{}), nil
+	r.seen = append(r.seen, req.GetReason().String()+": "+req.GetDetail())
+	return &skiftv1.ReleaseResponse{}, nil
 }
 
 func (r *releaseRecorder) recorded() []string {
