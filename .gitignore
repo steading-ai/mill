@@ -16,6 +16,9 @@ harness/state.json
 *.out
 /.gocache/
 
+# Failing property cases Hegel keeps, to replay first on the next run.
+.hegel/
+
 # Node. The sidecar's compiled output; its generated types are committed.
 node_modules/
 /sidecar/dist/

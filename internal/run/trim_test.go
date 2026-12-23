@@ -3,6 +3,9 @@ package run
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"hegel.dev/go/hegel"
+
+	"github.com/steading-ai/mill/internal/testsupport/property"
 )
 
 var _ = Describe("trimTail", func() {
@@ -60,5 +63,28 @@ var _ = Describe("splitBudget", func() {
 		Expect(result[1]).To(Equal(8), "fully satisfied: under any share once the smaller round settles")
 		Expect(result[2]).To(Equal(2), "fully satisfied: the smallest round settles first")
 		Expect(result[0]).To(Equal(20), "the oversized round takes what the small ones did not use")
+	})
+
+	It("spends the whole budget, gives no round more than it asked for, and cuts only the largest", func() {
+		property.Check(func(tc hegel.TestCase, g Gomega) {
+			sizes := hegel.Draw(tc, hegel.Lists(hegel.Integers(0, 200)).MaxSize(8))
+			budget := hegel.Draw(tc, hegel.Integers(0, 800))
+
+			result := splitBudget(sizes, budget)
+
+			asked, spent, largest := 0, 0, 0
+			for i, share := range result {
+				g.Expect(share).To(And(BeNumerically(">=", 0), BeNumerically("<=", sizes[i])))
+				asked += sizes[i]
+				spent += share
+				largest = max(largest, share)
+			}
+			g.Expect(spent).To(Equal(min(asked, budget)))
+			for i, share := range result {
+				if share < sizes[i] {
+					g.Expect(share).To(BeNumerically(">=", largest-1), "round %d was cut below a larger share in %v", i, result)
+				}
+			}
+		})
 	})
 })

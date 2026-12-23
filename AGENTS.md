@@ -41,7 +41,7 @@ internal/workspace/   the process chokepoint. os/exec is forbidden everywhere el
 internal/workspace/machine  the machine backend: a run's systemd-nspawn machine through mill-machine@, its driver seam, images, cache lineages, eviction, reconciliation; docs/sandbox.md
 internal/gateway/     the credential gateway: the session's step token in, the subscription credential out, usage counted from outside; docs/sandbox.md §Credentials
 internal/skill/       the mill skill and the sidecar copy the worker mounts read-only into every machine; docs/sandbox.md §"Skill mount"
-internal/testsupport/ the testcontainers PostgreSQL fixture db-labelled specs use, and a real `skift serve` for the run loop
+internal/testsupport/ the testcontainers PostgreSQL fixture db-labelled specs use, and a real `skift serve` for the run loop; `property` runs a Hegel property as a spec
 internal/version/     the version injected at link time by the Makefile
 proto/                the contracts: mill.v1 the store API, harness.v1 the sidecar wire; README.md is the compatibility policy and says where skift.v1 comes from
 gen/                  generated Go, committed. buf owns it; `make generate` writes it
