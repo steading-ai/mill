@@ -544,7 +544,7 @@ func (r *Runner) askNow(ctx context.Context, s *state, gate *skiftv1.Node) error
 		// answer: the write would be mill's, whoever typed it.
 		r.printf("  that answer is not recorded: skift refuses it to the principal mill runs as (%s).\n"+
 			"  Answer %s from your own account: `skift complete %s --result \"...\"` to approve,\n"+
-			"  `skift drop %s --reason other` to deny.\n", connect.CodeOf(err), gate.GetReference(), gate.GetReference(), gate.GetReference())
+			"  `skift drop %s --reason not_viable` to deny.\n", connect.CodeOf(err), gate.GetReference(), gate.GetReference(), gate.GetReference())
 		return errUnrecorded
 	}
 	// MarkWaiting took the lease off the run, because for a worker that is

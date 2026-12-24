@@ -64,7 +64,7 @@ services:
 
   skift:
     # skift's release, pinned to its digest.
-    image: ghcr.io/steading-ai/skift:0.5.3@sha256:de340ea3e7355e088600e5022555f1d1038013b3d350735b0ec90645d10a1afb
+    image: ghcr.io/steading-ai/skift:0.5.5@sha256:dcd07d965eb8d99cd70f0c7335dd76913ca9b35395296a3a112ef1ed8cfad092
     # The image has no entrypoint: the command names the binary.
     command: ["skift", "serve"]
     environment:
