@@ -48,7 +48,7 @@ var _ = Describe("A healing reconciler's finding node", Label(testsupport.DBLabe
 		filed, err := f.mill.FileFinding(ctx, "mill-spec-drop-file", skift.Finding{Title: "t", Body: "b"})
 		Expect(err).NotTo(HaveOccurred())
 
-		Expect(f.mill.DropFinding(ctx, "mill-spec-drop-finding", filed.GetReference(),
+		Expect(f.mill.DropFinding(ctx, "mill-spec-drop-finding", "", filed.GetReference(),
 			"main is green again")).To(Succeed())
 
 		node, err := f.mill.Node(ctx, filed.GetReference())

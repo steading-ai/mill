@@ -177,18 +177,6 @@ func (c *Client) CreateGate(ctx context.Context, requestID, leaseID string, gate
 	return c.Node(ctx, ref)
 }
 
-// setLabels replaces a node's label set. It is the half of [Client.Claim]
-// that names the node the claim filter will match.
-func (c *Client) setLabels(ctx context.Context, leaseID, requestID, ref string, labels []string) error {
-	_, err := c.ApplyPatch(ctx, requestID, leaseID, &skiftv1.PatchOp{
-		Op: &skiftv1.PatchOp_UpdateNode{UpdateNode: &skiftv1.UpdateNodeOp{
-			Node:   ref,
-			Labels: &skiftv1.Labels{Values: labels},
-		}},
-	})
-	return err
-}
-
 // AttachText attaches an artifact carrying its own content to a node: a
 // plan, a verdict, a step's summary. Every artifact mill attaches carries
 // the run id in its metadata, which is how skift's side of a run joins to
@@ -348,8 +336,8 @@ func (c *Client) FileFinding(ctx context.Context, requestID string, finding Find
 
 // DropFinding drops a finding node whose condition no longer holds: the
 // branch it named went green with nobody having claimed it.
-func (c *Client) DropFinding(ctx context.Context, requestID, ref, detail string) error {
-	_, err := c.ApplyPatch(ctx, requestID, "", &skiftv1.PatchOp{
+func (c *Client) DropFinding(ctx context.Context, requestID, leaseID, ref, detail string) error {
+	_, err := c.ApplyPatch(ctx, requestID, leaseID, &skiftv1.PatchOp{
 		Op: &skiftv1.PatchOp_DropNode{DropNode: &skiftv1.DropNodeOp{
 			Node:   ref,
 			Reason: skiftv1.DropReason_DROP_REASON_NO_LONGER_RELEVANT,
