@@ -711,7 +711,7 @@ message FailRequest {
   string lease_id = 1;
   // The run to fail.
   string run_id = 2;
-  // Why, for the event log. The node's own result carries the gate's
+  // Why, for the event log. A comment on the node carries the gate's
   // deny_result, which is what a human reads.
   string reason = 3;
 }

@@ -24,8 +24,7 @@ import (
 // from the run loop.
 func (c *Client) AnswerGate(ctx context.Context, requestID, ref string, approve bool, result *skiftv1.Result) error {
 	// A denial is a drop with no cascade: the gate goes and the node it
-	// blocked stays, so the run can complete that node with the gate's
-	// deny_result and say why.
+	// blocked stays, open and blocked, for the run to say why on it.
 	op := &skiftv1.PatchOp{Op: &skiftv1.PatchOp_DropNode{DropNode: &skiftv1.DropNodeOp{
 		Node:   ref,
 		Reason: skiftv1.DropReason_DROP_REASON_OTHER,

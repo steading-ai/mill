@@ -104,13 +104,25 @@ func (f *fixture) statusOf(ctx context.Context, ref string) skiftv1.Status {
 	return node.GetStatus()
 }
 
-// holdReasonOf is the reason skift holds a node under, or "" while it is
-// not held.
-func (f *fixture) holdReasonOf(ctx context.Context, ref string) string {
+// blockersOf are the gates mill filed because it could not go on with a
+// node, oldest first.
+func (f *fixture) blockersOf(ctx context.Context, ref string) []*skiftv1.Node {
 	GinkgoHelper()
-	node, err := f.client.Node(ctx, ref)
+	slug, _, _ := strings.Cut(ref, "#")
+	gates, err := f.client.Scoped(slug).Gates(ctx, ref, "mill-blocked")
 	Expect(err).NotTo(HaveOccurred())
-	return node.GetHold().GetReason()
+	return gates
+}
+
+// blockReasonOf is what the newest of those gates says, or "" while there is
+// none.
+func (f *fixture) blockReasonOf(ctx context.Context, ref string) string {
+	GinkgoHelper()
+	gates := f.blockersOf(ctx, ref)
+	if len(gates) == 0 {
+		return ""
+	}
+	return gates[len(gates)-1].GetBody()
 }
 
 // runOfRef is the ledger's record of a named node's run, or nil.
@@ -135,7 +147,7 @@ type counting struct {
 
 func (c *counting) RoundTrip(req *http.Request) (*http.Response, error) {
 	switch {
-	case strings.HasSuffix(req.URL.Path, "/ClaimNext"):
+	case strings.HasSuffix(req.URL.Path, "/ClaimNext"), strings.HasSuffix(req.URL.Path, "/Claim"):
 		c.claims.Add(1)
 	case strings.Contains(req.URL.Path, "EventService"):
 		c.events.Add(1)

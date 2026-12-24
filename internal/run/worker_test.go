@@ -745,7 +745,7 @@ var _ = Describe("The worker", Label(testsupport.DBLabel), func() {
 			})
 
 			Eventually(func() []string {
-				return []string{f.holdReasonOf(ctx, first), f.holdReasonOf(ctx, second)}
+				return []string{f.blockReasonOf(ctx, first), f.blockReasonOf(ctx, second)}
 			}, time.Minute, 100*time.Millisecond).Should(And(
 				HaveEach(HavePrefix("no repository")),
 			), "both claimed and held rather than reclaimed into the same refusal")

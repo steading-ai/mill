@@ -134,7 +134,7 @@ var _ = Describe("Gates", Label(testsupport.DBLabel), func() {
 			Expect(evidenceOf(detail, "merge").GetGate()).To(Equal(gate.GetId()))
 		})
 
-		It("fails the run with the step's deny_result when the gate is denied", func() {
+		It("fails the run and comments the step's deny_result when the gate is denied", func() {
 			// A denial is a gate a person disposed of, and skift's rule is
 			// that dropping a gate never satisfies the edge out of it: the
 			// node is never ready again, so the run that records the denial
@@ -151,11 +151,7 @@ var _ = Describe("Gates", Label(testsupport.DBLabel), func() {
 			Expect(person.answered()[0].Title).To(Equal("Merge " + f.nodeRef + "?"))
 			Expect(f.theGate(ctx).GetStatus()).To(Equal(skiftv1.Status_STATUS_DROPPED))
 
-			result, err := f.result(ctx)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(result.GetBody()).To(Equal(
-				"Merge denied by a human; the branch and its pull request are left open."))
-			Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_FAILED))
+			f.expectDenied(ctx, "Merge denied by a human; the branch and its pull request are left open.")
 		})
 
 		It("closes the step on a gate the person at the terminal approved", func() {
@@ -198,11 +194,11 @@ var _ = Describe("Gates", Label(testsupport.DBLabel), func() {
 			f.assertWriterClosed(ctx, logDir, "merge")
 		})
 
-		It("aborts the reopened attempt when denyGate's own Complete fails", func() {
+		It("aborts the reopened attempt when denyGate's own comment fails", func() {
 			workflow := asks("verdict.decision == approve")
 			logDir := GinkgoT().TempDir()
 			person := &answerer{approve: false}
-			client := f.failingPatches(func(op *skiftv1.PatchOp) bool { return op.GetCompleteNode() != nil })
+			client := f.failingPatches(func(op *skiftv1.PatchOp) bool { return op.GetAddComment() != nil })
 
 			err := f.runner(withAnswers(person), func(o *run.Options) {
 				o.Workflow = workflow

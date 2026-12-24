@@ -434,3 +434,18 @@ var _ = Describe("runCLI's socket guard", Label("unit"), func() {
 func nodeID(n int) string {
 	return fmt.Sprintf("01HZZZZZZZZZZZZZZZZZZZZZ%02d", n)
 }
+
+// blockReason is what the gate mill filed because it could not go on with a
+// node says, or "" while there is none.
+func (g *gateFixture) blockReason(ctx context.Context, project, ref string) string {
+	GinkgoHelper()
+	res, err := g.graph.ListNodes(ctx, &skiftv1.ListNodesRequest{
+		Filter: &skiftv1.NodeFilter{Projects: []string{project}, Parent: ref, Labels: []string{"mill-blocked"}},
+		View:   skiftv1.View_VIEW_FULL,
+	})
+	Expect(err).NotTo(HaveOccurred())
+	if len(res.GetNodes()) == 0 {
+		return ""
+	}
+	return res.GetNodes()[len(res.GetNodes())-1].GetBody()
+}

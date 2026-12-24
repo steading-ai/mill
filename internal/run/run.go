@@ -877,12 +877,12 @@ func (r *Runner) openRun(ctx context.Context, s *state) error {
 		// The node is open — Execute returned above if it were not — so a
 		// done run on it is Invariant 11 violated. Park rather than guess.
 		//
-		// Held under the same reason a failed run's refusal is (below), so
+		// Blocked behind a gate, as a failed run's refusal is (below), so
 		// the node leaves every ready set rather than being claimed and
 		// refused again on the very next ClaimNext (mill#39): this answer
 		// cannot change until a person acts, and every worker would reach it.
 		reason := fmt.Sprintf("run %s is done but %s is open", run.GetId(), s.node.GetReference())
-		r.hold(ctx, s, skift.RequestID(run.GetId(), "refused-done", run.GetGeneration()), reason)
+		r.block(ctx, s, reason)
 		return fmt.Errorf("%w: %s", ErrRefused, reason)
 
 	case run.GetStatus() == millv1.RunStatus_RUN_STATUS_FAILED:
@@ -891,12 +891,12 @@ func (r *Runner) openRun(ctx context.Context, s *state) error {
 		// sandbox leaves one on an open node, and a claim on that node is
 		// refused rather than driven, until a person reruns or restarts.
 		//
-		// Held for the same reason the done branch above is (mill#39): a
-		// person unholding this without restarting or rerunning would only
-		// see the same refusal, on this worker or any other.
+		// Blocked for the same reason the done branch above is (mill#39): a
+		// person completing this gate without restarting or rerunning would
+		// only see the same refusal, on this worker or any other.
 		reason := fmt.Sprintf("run %s of %s failed; `mill restart` starts the next generation, `mill rerun` reopens this one",
 			run.GetId(), s.node.GetReference())
-		r.hold(ctx, s, skift.RequestID(run.GetId(), "refused-failed", run.GetGeneration()), reason)
+		r.block(ctx, s, reason)
 		return fmt.Errorf("%w: %s", ErrRefused, reason)
 
 	default:
@@ -1001,9 +1001,9 @@ func (r *Runner) openWorkspace(ctx context.Context, s *state) error {
 // workspace's state was the machine's and is not the ledger's to
 // reconstruct (docs/sandbox.md §Reconciliation, §"Failure modes").
 //
-// The node is held in skift under the same reason, so it leaves the ready
+// A gate is filed on the node under the same reason, so it leaves the ready
 // set rather than being claimed again into the same refusal, and the person
-// who restarts it finds why on the node. Then the lease is released.
+// who restarts it finds why on the gate. Then the lease is released.
 func (r *Runner) lostSandbox(ctx context.Context, s *state, cause error) error {
 	detail, err := call(ctx, r.options.Store.Inspect, &millv1.InspectRequest{Id: s.run.GetId()})
 	if err != nil {
@@ -1014,34 +1014,30 @@ func (r *Runner) lostSandbox(ctx context.Context, s *state, cause error) error {
 		step = "(selecting)"
 	}
 	reason := fmt.Sprintf("lost sandbox: %v; the ledger's step is %s", cause, step)
-	return r.failRun(ctx, s, skift.RequestID(s.run.GetId(), "lost-sandbox", s.run.GetGeneration()), reason,
+	return r.failRun(ctx, s, reason,
 		fmt.Errorf("run %s: %w", s.run.GetId(), cause))
 }
 
 // noRepository ends a run whose project names no repository: the run fails
-// with the project's own fix on it, and the node is held under the same
+// with the project's own fix on it, and a gate blocks the node under the same
 // reason so it leaves the ready set rather than being claimed, opened and
 // failed again on the very next `ClaimNext` (docs/sandbox.md
 // §Reconciliation's "not claimed again and again" is [Runner.lostSandbox]'s
 // pattern, reused here for the same reason).
 func (r *Runner) noRepository(ctx context.Context, s *state, missing *forge.NoVCSURLError) error {
 	reason := fmt.Sprintf("no repository: %s has no vcs_url", missing.Project)
-	return r.failRun(ctx, s, skift.RequestID(s.run.GetId(), "no-repository", s.run.GetGeneration()), reason,
+	return r.failRun(ctx, s, reason,
 		fmt.Errorf("run %s: %w", s.run.GetId(), missing))
 }
 
 // failRun ends a run that a person, not a retry, must answer for: the run
-// fails with reason as its evidence, and the node is held under the same
-// reason and lease so it leaves the ready set rather than being claimed
-// straight back into the failure that just ended it. The hold write is
-// logged rather than failed on: a run this deterministic should not stay
-// resumable just because the second of its two writes did not land.
+// fails with reason as its evidence, and a gate is filed on the node under the
+// same reason and lease, so the node leaves the ready set rather than being
+// claimed straight back into the failure that just ended it.
 //
 // cause is returned unchanged (on the ordinary path) so callers can pass it
-// straight to their own return statement; requestKey is the caller's, so
-// each call site's key varies with whatever actually distinguishes one
-// occurrence of the failure from the next.
-func (r *Runner) failRun(ctx context.Context, s *state, requestKey, reason string, cause error) error {
+// straight to their own return statement.
+func (r *Runner) failRun(ctx context.Context, s *state, reason string, cause error) error {
 	if _, err := call(ctx, r.options.Store.Fail, &millv1.FailRequest{
 		LeaseId: s.leaseID(),
 		RunId:   s.run.GetId(),
@@ -1049,20 +1045,55 @@ func (r *Runner) failRun(ctx context.Context, s *state, requestKey, reason strin
 	}); err != nil {
 		return err
 	}
-	r.hold(ctx, s, requestKey, reason)
+	r.block(ctx, s, reason)
 	r.printf("%s: run %s failed: %s\n", s.node.GetReference(), s.run.GetId(), reason)
 	return cause
 }
 
-// hold puts a node under reason after a refusal deterministic enough that
-// every worker would reach it the same way: the node leaves the ready set
-// rather than being claimed straight back into the same refusal. The write
-// is logged rather than failed on: a refusal this deterministic should not
-// stay claimable just because the hold write itself did not land.
-func (r *Runner) hold(ctx context.Context, s *state, requestKey, reason string) {
-	if err := s.skift.Hold(ctx, requestKey, s.leaseID(), s.node.GetReference(), reason); err != nil {
-		r.options.Log.Warn("holding a refused node", "node", s.node.GetReference(), "reason", reason, "error", err)
+// blockedLabel marks the gate [Runner.block] files, apart from the gates a
+// workflow's steps and the circuit breaker file.
+const blockedLabel = "mill-blocked"
+
+// block files a gate that blocks the run's node, after a refusal deterministic
+// enough that every worker would reach it the same way. The node leaves the
+// ready set until a person completes the gate. A gate and not a hold: placing
+// a hold is a person's act in skift, which refuses it to the principal mill
+// should run as, and filing a gate is open to any principal holding the node
+// (docs/domain-model.md §Principal).
+//
+// The request id carries the lease, so one claim files one gate however often
+// the write is retried, and a later claim that meets the same refusal files a
+// new one rather than replaying a gate somebody has already answered.
+//
+// The write is logged rather than failed on: a refusal this deterministic
+// should not stay resumable just because the gate did not land.
+func (r *Runner) block(ctx context.Context, s *state, reason string) {
+	ref := s.node.GetReference()
+	gate, err := s.skift.CreateGate(ctx,
+		skift.RequestID(s.run.GetId(), "blocked-"+s.leaseID(), s.run.GetGeneration()), s.leaseID(),
+		skift.Gate{
+			Title:  ref + ": mill cannot go on with this node",
+			Body:   blockedBody(ref, s.run.GetId(), reason),
+			Blocks: ref,
+			Labels: []string{skift.GateLabel, skift.RunLabel(s.run.GetId()), blockedLabel},
+		})
+	if err != nil {
+		r.options.Log.Warn("filing a gate on a refused node", "node", ref, "reason", reason, "error", err)
+		return
 	}
+	r.printf("  %s blocks %s until a person completes it\n", gate.GetReference(), ref)
+}
+
+// blockedBody is what [Runner.block]'s gate asks. The order matters: the node
+// is claimable the moment the gate is completed, so whatever has to change
+// comes first. Dropping the gate is named because skift never treats a dropped
+// gate as satisfying its edge.
+func blockedBody(ref, run, reason string) string {
+	return fmt.Sprintf("%s\n\n"+
+		"Run %s. Fix the cause first. If the run failed (`mill inspect %s`), then either "+
+		"`mill restart %s` for the next generation or `mill rerun %s --from <step>` to reopen this one.\n\n"+
+		"Complete this gate last: the node is claimable again as soon as you do. "+
+		"Dropping it instead leaves the node blocked for good.", reason, run, run, ref, run)
 }
 
 // repository resolves the run's repository: from the project the claim

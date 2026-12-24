@@ -168,11 +168,9 @@ var _ = Describe("Selection by assessment", Label(testsupport.DBLabel), func() {
 			Expect(stepRuns(detail, step)).To(BeEmpty(), "the run walked "+step)
 		}
 
-		By("and the run is failed, with the node held rather than claimed again")
+		By("and the run is failed, with a gate on the node rather than it being claimed again")
 		Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_FAILED))
-		node, err := f.client.Node(ctx, f.nodeRef)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(node.GetHold().GetReason()).To(ContainSubstring("not in scope"))
+		Expect(f.blockReasonOf(ctx, f.nodeRef)).To(ContainSubstring("not in scope"))
 	})
 
 	Describe("Output that does not match the schema", func() {
@@ -206,11 +204,9 @@ var _ = Describe("Selection by assessment", Label(testsupport.DBLabel), func() {
 			Expect(closedSteps(detail)).NotTo(HaveKey("assess"))
 			Expect(stepRuns(detail, "assess")).To(HaveLen(3), "the step spent its own retries and no more")
 
-			By("and the run is failed, with the node held rather than reclaimed into the same failure")
+			By("and the run is failed, with a gate on the node rather than it being reclaimed into the same failure")
 			Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_FAILED))
-			node, err := f.client.Node(ctx, f.nodeRef)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(node.GetHold().GetReason()).To(ContainSubstring("the assessment did not close"))
+			Expect(f.blockReasonOf(ctx, f.nodeRef)).To(ContainSubstring("the assessment did not close"))
 		})
 	})
 
@@ -295,9 +291,7 @@ var _ = Describe("Selection by project default", Label(testsupport.DBLabel), fun
 
 		Expect(err).To(MatchError(ContainSubstring(`no workflow named "no-such-workflow"`)))
 		Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_FAILED))
-		node, err := f.client.Node(ctx, f.nodeRef)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(node.GetHold().GetReason()).To(ContainSubstring(`no workflow named "no-such-workflow"`))
+		Expect(f.blockReasonOf(ctx, f.nodeRef)).To(ContainSubstring(`no workflow named "no-such-workflow"`))
 	})
 })
 

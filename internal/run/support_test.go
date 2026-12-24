@@ -1095,6 +1095,17 @@ func (f *fixture) nodeArtifacts(ctx context.Context) []*skiftv1.Artifact {
 	return res.GetArtifacts()
 }
 
+// expectDenied is what a denied gate leaves behind: the reason as a comment,
+// the run failed and holding nothing, and the node open and blocked.
+func (f *fixture) expectDenied(ctx context.Context, reason string) {
+	GinkgoHelper()
+	Expect(f.comments(ctx)).To(ContainElement(ContainSubstring(reason)))
+	Expect(f.statusOf(ctx, f.nodeRef)).To(Equal(skiftv1.Status_STATUS_OPEN))
+	Expect(f.client.Explain(ctx, f.nodeRef)).NotTo(BeEmpty(), "the dropped gate still blocks the node")
+	Expect(f.leaseOf(ctx).GetId()).To(BeEmpty(), "the lease was given back")
+	Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_FAILED))
+}
+
 // approveGate is a person answering a gate out of band, by completing it —
 // the only answer that satisfies the edge and lets the node be claimed
 // again. It writes as a human does: no lease, and no mill request id.
@@ -1367,7 +1378,7 @@ func (f *fixture) watching() (*skift.Client, *releases) {
 // patchFailure refuses an ApplyPatch that carries an op this spec is
 // watching for, and forwards every other patch untouched. It is how a spec
 // fails one write inside a call the run loop makes several of — denyGate's
-// Complete, or a step's own artifact attach — without reaching inside the
+// comment, or a step's own artifact attach — without reaching inside the
 // client (mill#30).
 type patchFailure struct {
 	socket string

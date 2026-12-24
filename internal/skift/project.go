@@ -82,16 +82,3 @@ var ErrNoProjectDelete = fmt.Errorf("%w: skift offers no project delete; archive
 func (c *Client) DeleteProject(context.Context, string) error {
 	return ErrNoProjectDelete
 }
-
-// Hold parks a node with a reason: it leaves every ready set until a person
-// releases it. Mill holds a node whose run it has failed and cannot resume
-// — a lost sandbox — so the node is not claimed again and again into the
-// same refusal, and the person who restarts it finds the reason on it
-// (docs/sandbox.md §Reconciliation). The lease is the failed run's, still
-// held while this is written.
-func (c *Client) Hold(ctx context.Context, requestID, leaseID, ref, reason string) error {
-	_, err := c.ApplyPatch(ctx, requestID, leaseID, &skiftv1.PatchOp{
-		Op: &skiftv1.PatchOp_HoldNode{HoldNode: &skiftv1.HoldNodeOp{Node: ref, Reason: reason}},
-	})
-	return err
-}

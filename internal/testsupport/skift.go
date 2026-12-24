@@ -2,6 +2,7 @@ package testsupport
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -19,6 +20,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
+
+	skiftv1 "github.com/steading-ai/skift/gen/skift/v1"
+	"github.com/steading-ai/skift/gen/skift/v1/skiftv1connect"
 
 	"github.com/steading-ai/mill/internal/workspace"
 )
@@ -259,6 +263,57 @@ func seedSkift(ctx context.Context, databaseURL string, d *Skift) {
 		_, err := conn.Exec(ctx, s.sql, s.args...)
 		gomega.Expect(err).NotTo(gomega.HaveOccurred(), "seeding skift: %s", s.sql)
 	}
+}
+
+// ActAsAgent rebinds this process's uid from the seeded person to an `agent`
+// principal of the same organization, so that every call after it is made as
+// one. What a spec needs a person for, it does first; [Skift.ActAsPerson] puts
+// the person back.
+func (d *Skift) ActAsAgent(ctx context.Context) {
+	ginkgo.GinkgoHelper()
+	const agent = "01HZZZZZZZZZZZZZZZZZZZZZZ2"
+	conn, err := pgx.Connect(ctx, d.DatabaseURL)
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	defer conn.Close(ctx) //nolint:errcheck // seeding connection; nothing to flush
+
+	_, err = conn.Exec(ctx, `INSERT INTO principals (id, org_id, kind) VALUES ($1, $2, 'agent') ON CONFLICT (id) DO NOTHING`,
+		agent, d.Org)
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	d.bind(ctx, conn, agent)
+}
+
+// SkipUnlessAgentsReportUsage skips a spec that runs a step as an agent when
+// the skift checkout refuses an agent's usage report, as every release up to
+// v0.5.5 does, even under [RequireFixturesEnv]. Call it after
+// [Skift.ActAsAgent]. The report names no live lease, so a skift that takes
+// it from an agent refuses it for the lease instead.
+func (d *Skift) SkipUnlessAgentsReportUsage(ctx context.Context, project string) {
+	ginkgo.GinkgoHelper()
+	_, err := skiftv1connect.NewWorkServiceClient(d.Conn()).ReportUsage(ctx, &skiftv1.ReportUsageRequest{
+		RequestId: "spec-usage-probe", Project: project,
+		LeaseId: "01HZZZZZZZZZZZZZZZZZZZZZZ3", Node: project + "#1", Model: "probe",
+	})
+	var refused *connect.Error
+	gomega.Expect(errors.As(err, &refused)).To(gomega.BeTrue(), "%v", err)
+	if refused.Code() == connect.CodePermissionDenied {
+		ginkgo.Skip("the skift checkout refuses an agent's usage report")
+	}
+}
+
+// ActAsPerson rebinds this process's uid to the seeded `user` principal.
+func (d *Skift) ActAsPerson(ctx context.Context) {
+	ginkgo.GinkgoHelper()
+	conn, err := pgx.Connect(ctx, d.DatabaseURL)
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	defer conn.Close(ctx) //nolint:errcheck // seeding connection; nothing to flush
+	d.bind(ctx, conn, d.Principal)
+}
+
+func (d *Skift) bind(ctx context.Context, conn *pgx.Conn, principal string) {
+	ginkgo.GinkgoHelper()
+	_, err := conn.Exec(ctx, `UPDATE principal_identities SET principal_id = $1 WHERE scheme = 'unix' AND value = $2`,
+		principal, strconv.Itoa(os.Getuid()))
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 }
 
 // spawner is the process chokepoint, which the fixture goes through for the

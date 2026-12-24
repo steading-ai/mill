@@ -467,7 +467,7 @@ var _ = Describe("mill run", func() {
 			res, err := g.graph.GetNode(ctx, &skiftv1.GetNodeRequest{Project: skiftProject, Node: g.nodeRef})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(res.GetNode().GetClaimed()).To(BeTrue(), "the failed run's lease is still held, so the node is not reclaimed into the same refusal")
-			Expect(res.GetNode().GetHold().GetReason()).To(HavePrefix("no repository"))
+			Expect(g.blockReason(ctx, skiftProject, g.nodeRef)).To(HavePrefix("no repository"))
 		})
 	})
 

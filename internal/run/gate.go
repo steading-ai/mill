@@ -8,6 +8,8 @@ import (
 	"text/template"
 	"time"
 
+	"connectrpc.com/connect"
+
 	skiftv1 "github.com/steading-ai/skift/gen/skift/v1"
 
 	millv1 "github.com/steading-ai/mill/gen/mill/v1"
@@ -473,7 +475,7 @@ func (r *Runner) file(ctx context.Context, s *state, step *millv1.Step, sr *mill
 	// is left as a worker leaves it, and the release has to land even when
 	// the stop was a kill.
 	if r.options.Answers != nil {
-		if err := r.askNow(ctx, s, gate); !errors.Is(err, errWithdrawn) {
+		if err := r.askNow(ctx, s, gate); !errors.Is(err, errWithdrawn) && !errors.Is(err, errUnrecorded) {
 			return err
 		}
 		var cancel context.CancelFunc
@@ -535,7 +537,15 @@ func (r *Runner) askNow(ctx context.Context, s *state, gate *skiftv1.Node) error
 	if err := r.options.Skift.AnswerGate(ctx,
 		skift.UserRequestIDPrefix+gate.GetId(), gate.GetReference(), approved,
 		&skiftv1.Result{Body: answer}); err != nil {
-		return err
+		if connect.CodeOf(err) != connect.CodePermissionDenied {
+			return err
+		}
+		// Mill runs as an agent, which skift refuses a gate's
+		// answer: the write would be mill's, whoever typed it.
+		r.printf("  that answer is not recorded: skift refuses it to the principal mill runs as (%s).\n"+
+			"  Answer %s from your own account: `skift complete %s --result \"...\"` to approve,\n"+
+			"  `skift drop %s --reason other` to deny.\n", connect.CodeOf(err), gate.GetReference(), gate.GetReference(), gate.GetReference())
+		return errUnrecorded
 	}
 	// MarkWaiting took the lease off the run, because for a worker that is
 	// where the run stops. This one has not stopped: the same lease, which
@@ -558,6 +568,10 @@ func (r *Runner) askNow(ctx context.Context, s *state, gate *skiftv1.Node) error
 // gate has an answer, and the loop's next pass reads it on the same branch a
 // worker takes when it is claimed again.
 var errAnswered = errors.New("run: the gate was answered")
+
+// errUnrecorded is an answer skift would not take from mill's principal. The
+// gate stays open and the run waits on it, as a worker's does.
+var errUnrecorded = errors.New("run: the gate's answer could not be recorded")
 
 // errWithdrawn is a question the process stopped asking before anybody
 // answered it. The gate stays open in skift.
@@ -620,7 +634,7 @@ func (r *Runner) gateByID(ctx context.Context, s *state, id string) (*skiftv1.No
 // resumeGate is the branch at the top of the loop: a run whose gate is
 // already filed reads it rather than filing another. A gate that is done
 // closes the step with `gate` evidence; a gate a human disposed of instead
-// of completing is a denial, and fails the run with the step's deny_result.
+// of completing is a denial, and fails the run.
 func (r *Runner) resumeGate(ctx context.Context, s *state, step *millv1.Step, detail *millv1.InspectResponse) error {
 	gate, err := r.gateByID(ctx, s, s.run.GetGateNodeId())
 	if err != nil {
@@ -675,17 +689,24 @@ func (r *Runner) resumeGate(ctx context.Context, s *state, step *millv1.Step, de
 }
 
 // denyGate ends a run whose gate a human disposed of rather than completing.
-// The node is completed with the step's deny_result, so whoever asked for
-// the work is told why it stopped, and only then is the run failed: skift
-// first, store second, as everywhere else.
+// The step's deny_result goes on the node as a comment, so whoever asked for
+// the work is told why it stopped. The node is left open: a dropped gate
+// never satisfies its edge, and skift does not complete a node past one. What
+// happens to it next is a person's call. skift first, store second, as
+// everywhere else, and the lease last: the store's write needs it.
 func (r *Runner) denyGate(ctx context.Context, s *state, step *millv1.Step, sr *millv1.StepRun, gate *skiftv1.Node) error {
 	body := step.GetGate().GetDenyResult()
 	if body == "" {
 		body = fmt.Sprintf("The %s gate was not approved.", step.GetName())
 	}
-	if err := s.skift.Complete(ctx,
-		skift.RequestID(s.run.GetId(), step.GetName(), denialAttempt), s.leaseID(),
-		s.node.GetReference(), &skiftv1.Result{Body: body}); err != nil {
+	ref := s.node.GetReference()
+	comment := fmt.Sprintf("%s\n\nGate %s was dropped, so the run stopped and this node is still open. "+
+		"A dropped gate blocks the node for as long as its blocks edge is there. To give up, drop the node. "+
+		"To try again, run `mill restart %s`, then remove that edge "+
+		"(a `remove_edge` op in `skift patch apply`).", strings.TrimSpace(body), gate.GetReference(), ref)
+	if err := s.skift.Comment(ctx,
+		skift.RequestID(s.run.GetId(), "denied-"+gate.GetId(), s.run.GetGeneration()), s.leaseID(),
+		ref, comment); err != nil {
 		return err
 	}
 	if err := r.endActivity(ctx, s, step, sr, millv1.StepRunStatus_STEP_RUN_STATUS_FAILED, millv1.EvidenceKind_EVIDENCE_KIND_GATE, "gate denied"); err != nil {
@@ -698,14 +719,13 @@ func (r *Runner) denyGate(ctx context.Context, s *state, step *millv1.Step, sr *
 	}); err != nil {
 		return err
 	}
-	r.printf("  gate %s was denied; %s stops here\n", step.GetName(), s.node.GetReference())
+	if err := r.options.Skift.Release(ctx, s.leaseID(),
+		skiftv1.ReleaseReason_RELEASE_REASON_GATE, "gate "+gate.GetReference()+" denied"); err != nil {
+		return err
+	}
+	r.printf("  gate %s was denied; %s stops here and is left open\n", step.GetName(), ref)
 	return errReleased
 }
-
-// denialAttempt distinguishes the patch that reports a denial from the patch
-// that would have completed the node with the work's own result. They are
-// two different writes and must never share an idempotency key.
-const denialAttempt = 0
 
 // ask is a gate's rendered title and body.
 type ask struct {

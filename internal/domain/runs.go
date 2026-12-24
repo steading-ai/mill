@@ -195,7 +195,7 @@ func (s *Service) Done(ctx context.Context, leaseID, runID string) (*millv1.Run,
 	return s.store.Done(ctx, leaseID, runID)
 }
 
-// Fail ends a run a gate denied. The node's own result already carries the
+// Fail ends a run a gate denied. A comment on the node already carries the
 // gate's deny_result: this is the ledger catching up with what skift was
 // told, in the order docs/ledger.md fixes.
 func (s *Service) Fail(ctx context.Context, leaseID, runID, reason string) (*millv1.Run, error) {

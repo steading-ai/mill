@@ -77,6 +77,18 @@ var _ = Describe("The skift client", Label(testsupport.DBLabel), func() {
 			Expect(err).To(BeAssignableToTypeOf(notReady))
 			Expect(err.Error()).To(ContainSubstring("blocked by"))
 		})
+
+		It("says a node somebody holds is not ready, rather than that this claim was fenced", func() {
+			ref := f.node(ctx, "taken", "body", skiftv1.AssigneeKind_ASSIGNEE_KIND_UNSPECIFIED)
+			_, err := f.mill.Claim(ctx, ref)
+			Expect(err).NotTo(HaveOccurred())
+
+			_, err = f.mill.Claim(ctx, ref)
+			var notReady *skift.NotReadyError
+			Expect(err).To(BeAssignableToTypeOf(notReady))
+			Expect(err.Error()).To(ContainSubstring("leased until"))
+			Expect(err).NotTo(MatchError(skift.ErrFenced))
+		})
 	})
 
 	Describe("The five refusals mill makes on a user's node", func() {
@@ -200,7 +212,6 @@ var _ = Describe("The skift client", Label(testsupport.DBLabel), func() {
 		It("carries every post-claim write and gate read for the project the claim landed in", func() {
 			second := f.secondProject(ctx)
 			ref := f.nodeIn(ctx, second, "elsewhere", "body", skiftv1.AssigneeKind_ASSIGNEE_KIND_UNSPECIFIED)
-			lost := f.nodeIn(ctx, second, "elsewhere too", "body", skiftv1.AssigneeKind_ASSIGNEE_KIND_UNSPECIFIED)
 
 			unscoped := f.unscoped()
 			claimed, err := unscoped.ClaimNext(ctx, []string{second}, nil, time.Second)
@@ -232,18 +243,17 @@ var _ = Describe("The skift client", Label(testsupport.DBLabel), func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(artifacts).To(HaveLen(1))
 
+			By("a person completes the gate, since a node is not done past an open one")
+			_, err = f.graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
+				RequestId: "mill-spec-scoped-answer", Project: second,
+				Ops: []*skiftv1.PatchOp{{Op: &skiftv1.PatchOp_CompleteNode{CompleteNode: &skiftv1.CompleteNodeOp{
+					Node: filed.GetReference(), Result: &skiftv1.Result{Body: "yes"},
+				}}}},
+			})
+			Expect(err).NotTo(HaveOccurred())
+
 			Expect(scoped.Complete(ctx, "mill-spec-scoped-complete", claimed.Lease.GetId(), ref,
 				&skiftv1.Result{Body: "done"})).To(Succeed())
-
-			// Hold's own lease: it fences lost, not ref, and a lease is only
-			// live for the node it was taken on.
-			lostClaim, err := scoped.Claim(ctx, lost)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(scoped.Hold(ctx, "mill-spec-scoped-hold", lostClaim.Lease.GetId(), lost,
-				"no repository: has no vcs_url")).To(Succeed())
-			node, err := scoped.Node(ctx, lost)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(node.GetHold().GetReason()).To(Equal("no repository: has no vcs_url"))
 		})
 	})
 
@@ -311,22 +321,6 @@ var _ = Describe("The skift client", Label(testsupport.DBLabel), func() {
 			projects, err = f.mill.ListProjects(ctx)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(slugsOf(projects)).To(ConsistOf(projectSlug), "an archived project is out of the list")
-		})
-
-		It("holds a node with a reason, so it leaves the ready set until a person releases it", func() {
-			ref := f.node(ctx, "lost", "body", skiftv1.AssigneeKind_ASSIGNEE_KIND_UNSPECIFIED)
-			claimed, err := f.mill.Claim(ctx, ref)
-			Expect(err).NotTo(HaveOccurred())
-
-			Expect(f.mill.Hold(ctx, "mill-spec-hold", claimed.Lease.GetId(), ref, "lost sandbox: mill-x is gone")).To(Succeed())
-			Expect(f.mill.Release(ctx, claimed.Lease.GetId(), skiftv1.ReleaseReason_RELEASE_REASON_CRASH, "lost sandbox")).To(Succeed())
-
-			reasons, err := f.mill.Explain(ctx, ref)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(reasons).To(ContainElement("the node is held"))
-			node, err := f.mill.Node(ctx, ref)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(node.GetHold().GetReason()).To(Equal("lost sandbox: mill-x is gone"))
 		})
 	})
 })
