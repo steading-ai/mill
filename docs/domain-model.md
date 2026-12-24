@@ -49,7 +49,7 @@ selecting ──▶ running ──▶ done       (terminal; also from waiting, p
 - `parked` — the circuit breaker fired. A comment with the last findings is on the node, a gate asks a human what to do, and the lease is released. Structurally identical to `waiting`; distinguished so `status` can say why.
 - `stopped` — no worker holds the run: a cancel, a drain's boundary release, a shutdown, or a heartbeat whose reclaim failed after fencing all leave the run here, lease cleared. The next claim resumes it at the step it stopped on, exactly like `waiting` or `parked` resuming to `running` — the run was never in danger, only unheld.
 - `done` — the terminal step closed with evidence and `Complete` was accepted by skift. Or a person finished the run by hand: the node was closed underneath it and the forge says the run's own pull request merged, which the sweep finds (`docs/ledger.md` §Sweep). Only the first has a `complete_request_id` ([ADR-020](adrs/020-a-pull-request-merged-by-hand-ends-the-run-done.md)).
-- `failed` — a gate was denied, the node was closed underneath the run (dropped, or completed by someone other than the run) with its pull request not merged, the run's machine is gone (a lost sandbox), or selection ended in a configuration or content problem no retry of the same run would get past — an unknown workflow, a missing or malformed `build-workflow` definition, or an assessment that exhausted its retries. The gate's denial is written by the worker holding the lease; a closed node is found by the worker's sweep of the ledger against skift, which writes the reason and gives back what the run held (`docs/ledger.md` §Sweep). The lost-sandbox and selection cases additionally hold the node in skift, under the same reason and lease, so `ClaimNext` does not return it into the identical failure — a person clears the hold before the node is claimed again. Terminal to the run loop: nothing mill does on its own leaves this state. An operator's `mill rerun <run> --from <step>` does, by overruling the ending — it supersedes the span and returns the run to `stopped`, so the next claim resumes it at that step. `abandoned` has no such door: a later generation already holds the node.
+- `failed` — a gate was denied, the node was closed underneath the run (dropped, or completed by someone other than the run) with its pull request not merged, the run's machine is gone (a lost sandbox), or selection ended in a configuration or content problem no retry of the same run would get past — an unknown workflow, a missing or malformed `build-workflow` definition, or an assessment that exhausted its retries. The gate's denial is written by the worker holding the lease, as a comment on a node that stays open; a closed node is found by the worker's sweep of the ledger against skift, which writes the reason and gives back what the run held (`docs/ledger.md` §Sweep). The lost-sandbox, no-repository and selection cases additionally file a gate that blocks the node in skift, under the same reason and lease and labelled `mill-blocked`, so `ClaimNext` does not return it into the identical failure — a person fixes the cause, restarts or reruns, and completes that gate, in that order, before the node is claimed again. A gate and not a hold, which only a person may place (§Principal). Terminal to the run loop: nothing mill does on its own leaves this state. An operator's `mill rerun <run> --from <step>` does, by overruling the ending — it supersedes the span and returns the run to `stopped`, so the next claim resumes it at that step. `abandoned` has no such door: a later generation already holds the node.
 - `abandoned` — a human restarted the node. Terminal. The run's record stays; the new generation is a different run.
 
 ### Restart
@@ -311,13 +311,13 @@ A human decision, expressed the only way skift allows: a node with `assignee_kin
 |---|---|
 | `ask` | The gate node's title and body, templated from the run: which node, which step, what is being asked, what the artifacts are |
 | `auto` | A policy that closes the gate without a human: a predicate over prior evidence and the run's `tier`, e.g. `verdict.decision == approve && tier <= feature`. `verdict(<step>)` names the step whose verdict is meant — `verdict('review-plan').decision == approve` — which a workflow with two reviewers needs; a step that closed on no verdict is undefined, so the predicate is false and the reason is on the record. `tier` comes from the assessment or the project default, so it always exists. Recorded in the ledger as an auto-approval when it fires |
-| `deny_result` | What the run records on the node if the human denies |
+| `deny_result` | What the run comments on the node if the human denies |
 
 Filing a gate is two skift calls — `ApplyPatch` creates the gate node and the edge that blocks this one; `Release` ends the lease with reason `gate` — with the store's record of the gate id written *between* them, so a crash at any point leaves either a lease that expires harmlessly or a gate the store already knows about, never a gate the store will file twice. The mill never claims the gate, never completes it, and never disposes of it — skift's policy forbids all three for the filer, and the mill does not want the exception. It waits for the node to become ready again.
 
 A gate the `auto` policy closes files nothing and reaches skift not at all, so there is no gate node to read: the fact that closes the step is the policy that fired, recorded as `gate` evidence reading `auto:<predicate>` and as `auto_approved` on the attempt. A gate declaring `status` evidence closes on the forge instead: approving it reads the forge's checks on the pull request's head, and merges only once they pass. Checks the mill could not read are not red checks, and no step's work is implicated: the gate is retried in place while it has `retries`, then parks with the forge's reason, whatever its `on_failure` says.
 
-On resume, a run whose current step is a gate step and whose `gate_node_id` is set reads the gate node: `done` closes the step with `gate` evidence carrying the gate's result; a denial fails the run with `deny_result`. A gate is filed once.
+On resume, a run whose current step is a gate step and whose `gate_node_id` is set reads the gate node: `done` closes the step with `gate` evidence carrying the gate's result. A dropped gate is a denial: the run comments `deny_result` on the node, fails, and releases the lease with reason `gate`. The node stays open and blocked for a person, who drops it, or runs `mill restart` and then removes the dropped gate's edge. A gate is filed once.
 
 A filed gate is also carried to a person: the mill runs the deployment's configured notify command with the gate as JSON, records what it did, and never lets the outcome touch the run (architecture.md §"Gate steps"). The gate in skift is the record; the message is a courtesy.
 
@@ -392,23 +392,35 @@ Predecessor results arrive in a run as the node's inputs. They are rendered into
 
 ## Principal
 
-Mill runs as the operator's unix account on the host, and by skift's transport-resolved identity it *is* the operator's `user` principal. Skift designed for this: an agent under a person's uid is that person, with that person's authority; the trust zone is the delegation (ADR-006 §"A trust zone is the delegation mechanism", ADR-009). It is also the only principal kind whose `ReportUsage` skift accepts today.
+Mill runs under a unix account on the host, and skift resolves the principal from the transport: the peer uid on a socket, the tailnet node on an address. Mill carries no credential and never says who it is. That principal is one of two kinds.
 
-What follows from it, and what mill therefore owns:
+| Kind | What it is | What skift does with it |
+|---|---|---|
+| `agent` | A principal of mill's own. The one to run mill as | Refuses it gates, holds and archiving, and confines its writes to what it holds or filed. It reports usage on a lease it holds. Its writes are not `human_touched` |
+| `user` | The operator. Mill on the operator's account, which existing installs are (ADR-006 §"A trust zone is the delegation mechanism", ADR-009) | The operator's authority: no gate veto, and every write of mill's counts as the operator's |
+
+A uid holds one principal, so an `agent` needs a unix account of its own (the packaged service's `mill`, the images' 65532) or a tailnet node of its own; on the operator's own account mill is the operator. `skift admin bootstrap --kind agent <uid> <organization>` creates one. Mill posts usage after every step, so an `agent` needs a skift that takes usage reports from one, which no release up to v0.5.5 does.
+
+What mill owes, whichever it is:
 
 | Fact | Mill's obligation |
 |---|---|
-| Skift applies no gate veto to a user principal | Mill never claims, completes, drops, reclassifies, or unlinks a gate — including its own. Enforced in mill's code, tested, not delegated to policy |
-| The principal cannot distinguish mill from the operator by hand | Every `ClaimNext` carries `harness: mill`, `agent_ref` naming the worker, `session_ref` naming the run; every leased write carries the lease. Every lease-less `ApplyPatch` uses a `request_id` prefixed `mill-<run>-`. "Everything mill did" is a join on those, and `mill history` performs it |
-| Mill's writes are `human_touched` | The operator vouches for them by running mill. The ledger, not skift, is where a reader learns a step was a machine's |
-| A gate mill files and the operator answers is one principal completing it | Fine by design (ADR-009 §12). The ledger records that mill filed it and never completed it |
+| Skift applies no gate veto to a user principal | Mill never claims, completes, drops, reclassifies, or unlinks a gate — including its own. Enforced in mill's code, tested, not delegated to policy. An agent is refused all of these by skift as well |
+| A hold is a person's act, refused to an agent | Mill places none. A run that cannot go on with its node files a gate that blocks it (§State) |
+| The principal cannot say which run wrote | Every claim carries `harness: mill`, `agent_ref` naming the worker, `session_ref` naming the run; every leased write carries the lease. Every lease-less `ApplyPatch` uses a `request_id` prefixed `mill-<run>-`. "Everything mill did" is a join on those, and `mill history` performs it |
+| A `user` principal's writes are `human_touched` | The operator vouches for them by running mill. The ledger, not skift, is where a reader learns a step was a machine's |
 | Workers share the principal | They are distinguished by `worker_ref` on the run and by the fencing token, which is what makes a stale worker's late write fail correctly |
+
+What an `agent` cannot do that a `user` principal can, and what mill does instead:
+
+- **A gate answered at `mill run`'s terminal is not recorded.** The answer would be mill completing a gate. Mill says so and leaves the gate open, for the person to complete from their own account. The same holds for a denial, which skift never lets an agent record by dropping the gate it filed. A person who drops it leaves the run `waiting` on a node that is not ready, as under any worker; `mill restart` starts over.
+- **A healing finding somebody else holds takes no comment.** Healing claims a finding to comment on it or drop it. While another lease is on it, or a gate blocks it, skift refuses the write, and a later sweep tries again.
+- **A lease another principal holds cannot be released.** `mill restart` from the operator's account over an `agent` worker's run says so and carries on. The node stays claimed until the worker releases it or the lease expires.
+- **A project cannot be archived**, so a scratch project the sweep would archive is reported and stays.
 
 The reviewer runs under the same account with a read-only tool policy and a step token that grants no `write`; the ledger records which session produced which verdict.
 
-Other principals reach the store over its socket by peer uid, mapped by configuration to `operator` (read and operate) or `reader` (read). Because mill and the operator share a uid, the role map matters for *other* uids — the zone agents. They never hold a lease and never write evidence; `cancel`, `rerun`, and `restart` are requests the worker honours, recorded as events with the requesting uid.
-
-Moving mill to its own account is a later change and a larger one than it looks: a new `agent` principal in skift, every gate veto beginning to apply, and a change to skift's `ReportUsage` admission — an orchestrator principal kind or a stored delegation grant, which skift's roadmap lists as deliberately unscheduled. It is the identity bet's work, not this project's.
+Other principals reach the store over its socket by peer uid, mapped by configuration to `operator` (read and operate) or `reader` (read). Under a `user` principal mill and the operator share a uid, so the role map matters for *other* uids — the zone agents. They never hold a lease and never write evidence; `cancel`, `rerun`, and `restart` are requests the worker honours, recorded as events with the requesting uid. Under a principal of its own, mill's account is not the operator's, and the operator's uid needs a role on the socket like any other.
 
 ## Open questions
 

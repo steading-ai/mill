@@ -6,7 +6,7 @@ Mill is a workflow runner over skift's work graph. It claims a ready node, selec
 
 - **Design is frontloaded and authoritative.** `docs/` settles the decisions; code follows it, not the other way round. When code and a document disagree, the document wins and the disagreement is a finding to report.
 - **The repo builds itself.** Work is filed as nodes in the deployed skift service (project `mill`) and executed by agents through `harness/loop.py`, one milestone at a time.
-- **Mill runs as the operator.** It is the operator's skift principal; skift applies no gate veto to it. Never claiming, completing, dropping, reclassifying, or unlinking a gate is mill's own discipline — see `docs/domain-model.md` §Principal.
+- **Mill's skift principal is an `agent` or the operator's `user`.** Skift applies no gate veto to the second, so never claiming, completing, dropping, reclassifying, or unlinking a gate is mill's own discipline; and it refuses the first what it refuses an agent, so a new skift write has to be one an agent may make — see `docs/domain-model.md` §Principal.
 
 ## If you were dispatched to work a node
 
