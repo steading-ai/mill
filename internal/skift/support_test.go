@@ -3,7 +3,6 @@ package skift_test
 import (
 	"context"
 
-	"connectrpc.com/connect"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -38,14 +37,14 @@ func start(ctx context.Context) *fixture {
 		project: projectSlug,
 		mill: skift.New(client, service.BaseURL(), projectSlug,
 			skift.WithAgentRef("spec@host"), skift.WithSessionRef("spec")),
-		graph: skiftv1connect.NewGraphServiceClient(client, service.BaseURL()),
-		work:  skiftv1connect.NewWorkServiceClient(client, service.BaseURL()),
+		graph: skiftv1connect.NewGraphServiceClient(service.Conn()),
+		work:  skiftv1connect.NewWorkServiceClient(service.Conn()),
 	}
-	_, err := f.graph.CreateProject(ctx, connect.NewRequest(&skiftv1.CreateProjectRequest{
+	_, err := f.graph.CreateProject(ctx, &skiftv1.CreateProjectRequest{
 		RequestId: "mill-spec-project",
 		Title:     "mill specs",
 		Slug:      projectSlug,
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
 	return f
 }
@@ -61,7 +60,7 @@ func (f *fixture) node(ctx context.Context, title, body string, assignee skiftv1
 // across projects rather than being confined to the fixture's default one.
 func (f *fixture) nodeIn(ctx context.Context, project, title, body string, assignee skiftv1.AssigneeKind) string {
 	GinkgoHelper()
-	res, err := f.graph.ApplyPatch(ctx, connect.NewRequest(&skiftv1.ApplyPatchRequest{
+	res, err := f.graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
 		RequestId: "spec-" + project + "-" + title,
 		Project:   project,
 		Ops: []*skiftv1.PatchOp{{Op: &skiftv1.PatchOp_CreateNode{CreateNode: &skiftv1.CreateNodeOp{
@@ -69,10 +68,10 @@ func (f *fixture) nodeIn(ctx context.Context, project, title, body string, assig
 			Body:         body,
 			AssigneeKind: assignee,
 		}}}},
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
-	Expect(res.Msg.GetNodes()).To(HaveLen(1))
-	return res.Msg.GetNodes()[0].GetReference()
+	Expect(res.GetNodes()).To(HaveLen(1))
+	return res.GetNodes()[0].GetReference()
 }
 
 // secondProjectSlug names the project secondProject creates: a second
@@ -84,11 +83,11 @@ const secondProjectSlug = "millspec-second"
 // returns its slug.
 func (f *fixture) secondProject(ctx context.Context) string {
 	GinkgoHelper()
-	_, err := f.graph.CreateProject(ctx, connect.NewRequest(&skiftv1.CreateProjectRequest{
+	_, err := f.graph.CreateProject(ctx, &skiftv1.CreateProjectRequest{
 		RequestId: "mill-spec-second-project",
 		Title:     "mill specs (second)",
 		Slug:      secondProjectSlug,
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
 	return secondProjectSlug
 }
@@ -105,12 +104,12 @@ func (f *fixture) unscoped() *skift.Client {
 // link makes from block to.
 func (f *fixture) link(ctx context.Context, from, to string) {
 	GinkgoHelper()
-	_, err := f.graph.ApplyPatch(ctx, connect.NewRequest(&skiftv1.ApplyPatchRequest{
+	_, err := f.graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
 		RequestId: "spec-link-" + from + "-" + to,
 		Project:   f.project,
 		Ops: []*skiftv1.PatchOp{{Op: &skiftv1.PatchOp_AddEdge{AddEdge: &skiftv1.AddEdgeOp{
 			From: from, To: to, Kind: skiftv1.EdgeKind_EDGE_KIND_BLOCKS,
 		}}}},
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
 }

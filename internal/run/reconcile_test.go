@@ -173,12 +173,12 @@ var _ = Describe("Reconciliation on resume, in the loop", Label(testsupport.DBLa
 		Expect(reason).To(ContainSubstring("mill-x"))
 		Expect(reason).To(ContainSubstring("the ledger's step is implement"))
 
-		By("and no new machine is provisioned, and the node is held rather than claimed again")
+		By("and no new machine is provisioned, and a gate blocks the node rather than it being claimed again")
 		Expect(opened.Load()).To(Equal(int64(1)), "one attach, which refused; nothing after it")
 		node, err := f.client.Node(ctx, f.nodeRef)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(node.GetStatus()).To(Equal(skiftv1.Status_STATUS_OPEN), "the work is not done")
-		Expect(node.GetHold().GetReason()).To(HavePrefix("lost sandbox"))
+		Expect(f.blockReasonOf(ctx, f.nodeRef)).To(HavePrefix("lost sandbox"))
 		Expect(f.leaseOf(ctx).GetId()).To(BeEmpty(), "the lease was given back")
 		Consistently(opened.Load, 3*time.Second, 250*time.Millisecond).Should(Equal(int64(1)))
 	})
@@ -195,22 +195,20 @@ var _ = Describe("Reconciliation on resume, in the loop", Label(testsupport.DBLa
 		Expect(err).To(MatchError(workspace.ErrLostSandbox))
 		Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_FAILED))
 
-		By("a person releases the hold without restarting, and the next claim is refused, not driven")
-		_, err = f.graph.ApplyPatch(ctx, connect.NewRequest(&skiftv1.ApplyPatchRequest{
-			RequestId: "spec-unhold", Project: project,
-			Ops: []*skiftv1.PatchOp{{Op: &skiftv1.PatchOp_UnholdNode{UnholdNode: &skiftv1.UnholdNodeOp{Node: f.nodeRef, Reason: "the spec releases it"}}}},
-		}))
-		Expect(err).NotTo(HaveOccurred())
+		By("a person completes the gate without restarting, and the next claim is refused, not driven")
+		first := f.blockersOf(ctx, f.nodeRef)
+		Expect(first).To(HaveLen(1))
+		f.approveGate(ctx, first[0].GetReference())
 		err = f.runner(quick).Execute(ctx, f.nodeRef)
 		Expect(err).To(MatchError(run.ErrRefused))
 		Expect(err.Error()).To(ContainSubstring("mill restart"))
 		Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_FAILED), "nothing moved it")
 
-		By("and the node is held again, rather than left claimable for the same refusal")
-		node, err := f.client.Node(ctx, f.nodeRef)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(node.GetHold().GetReason()).To(ContainSubstring("mill restart"),
-			"held under the same reason the refusal gave, so a second claim does not repeat it (mill#39)")
+		By("and a new gate blocks the node, rather than it being left claimable for the same refusal")
+		Expect(f.blockersOf(ctx, f.nodeRef)).To(HaveLen(2))
+		Expect(f.blockReasonOf(ctx, f.nodeRef)).To(ContainSubstring("mill restart"),
+			"blocked under the same reason the refusal gave, so a second claim does not repeat it (mill#39)")
+		Expect(f.client.Explain(ctx, f.nodeRef)).NotTo(BeEmpty(), "the node is not ready")
 	})
 
 	It("refuses to drive a done run on an open node rather than resume it", func() {
@@ -236,12 +234,12 @@ var _ = Describe("Reconciliation on resume, in the loop", Label(testsupport.DBLa
 		By("when the node is claimed again")
 		err = f.runner(quick).Execute(ctx, f.nodeRef)
 
-		By("then it is refused rather than resumed, and held so a second claim does not repeat it")
+		By("then it is refused rather than resumed, and blocked so a second claim does not repeat it")
 		Expect(err).To(MatchError(run.ErrRefused))
 		Expect(err.Error()).To(ContainSubstring("is done but"))
 		node, err := f.client.Node(ctx, f.nodeRef)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(node.GetHold().GetReason()).To(ContainSubstring("is done but"))
+		Expect(f.blockReasonOf(ctx, f.nodeRef)).To(ContainSubstring("is done but"))
 		Expect(node.GetStatus()).To(Equal(skiftv1.Status_STATUS_OPEN))
 	})
 

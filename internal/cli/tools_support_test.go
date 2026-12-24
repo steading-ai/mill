@@ -236,20 +236,20 @@ func skiftNode(ctx context.Context) *gateFixture {
 func skiftNodeWith(ctx context.Context, vcsURL string) *gateFixture {
 	GinkgoHelper()
 	service := pg.StartSkift(ctx)
-	graph := skiftv1connect.NewGraphServiceClient(service.HTTPClient(), service.BaseURL())
-	_, err := graph.CreateProject(ctx, connect.NewRequest(&skiftv1.CreateProjectRequest{
+	graph := skiftv1connect.NewGraphServiceClient(service.Conn())
+	_, err := graph.CreateProject(ctx, &skiftv1.CreateProjectRequest{
 		RequestId: "cli-spec-project", Title: "mill cli specs", Slug: skiftProject, VcsUrl: vcsURL,
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
 
-	created, err := graph.ApplyPatch(ctx, connect.NewRequest(&skiftv1.ApplyPatchRequest{
+	created, err := graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
 		RequestId: "cli-spec-node", Project: skiftProject,
 		Ops: []*skiftv1.PatchOp{{Op: &skiftv1.PatchOp_CreateNode{CreateNode: &skiftv1.CreateNodeOp{
 			Title: "the work the run is for", Body: "a node with a gate on it",
 		}}}},
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
-	f := &gateFixture{service: service, graph: graph, nodeRef: created.Msg.GetNodes()[0].GetReference()}
+	f := &gateFixture{service: service, graph: graph, nodeRef: created.GetNodes()[0].GetReference()}
 	f.nodeID = f.idOf(ctx, f.nodeRef)
 	return f
 }
@@ -259,29 +259,29 @@ func skiftNodeWith(ctx context.Context, vcsURL string) *gateFixture {
 // proving a worker's claim reaches across projects or stays confined to one.
 func (g *gateFixture) secondProject(ctx context.Context, slug, vcsURL string) (project, nodeRef string) {
 	GinkgoHelper()
-	_, err := g.graph.CreateProject(ctx, connect.NewRequest(&skiftv1.CreateProjectRequest{
+	_, err := g.graph.CreateProject(ctx, &skiftv1.CreateProjectRequest{
 		RequestId: "cli-spec-second-project", Title: "mill cli specs (second)", Slug: slug, VcsUrl: vcsURL,
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
-	created, err := g.graph.ApplyPatch(ctx, connect.NewRequest(&skiftv1.ApplyPatchRequest{
+	created, err := g.graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
 		RequestId: "cli-spec-second-node", Project: slug,
 		Ops: []*skiftv1.PatchOp{{Op: &skiftv1.PatchOp_CreateNode{CreateNode: &skiftv1.CreateNodeOp{
 			Title: "the work in the second project", Body: "a node with no gate on it",
 		}}}},
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
-	return slug, created.Msg.GetNodes()[0].GetReference()
+	return slug, created.GetNodes()[0].GetReference()
 }
 
 // idOf is the node's ULID, which the ledger records and a patch response
 // does not carry.
 func (g *gateFixture) idOf(ctx context.Context, ref string) string {
 	GinkgoHelper()
-	res, err := g.graph.GetNode(ctx, connect.NewRequest(&skiftv1.GetNodeRequest{
+	res, err := g.graph.GetNode(ctx, &skiftv1.GetNodeRequest{
 		Project: skiftProject, Node: ref, View: skiftv1.View_VIEW_FULL,
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
-	return res.Msg.GetNode().GetId()
+	return res.GetNode().GetId()
 }
 
 // fileGate files the gate a run is blocked on: the same patch mill's own
@@ -289,7 +289,7 @@ func (g *gateFixture) idOf(ctx context.Context, ref string) string {
 // into it, labelled with the run and the step.
 func (g *gateFixture) fileGate(ctx context.Context, runID, step, title string) {
 	GinkgoHelper()
-	filed, err := g.graph.ApplyPatch(ctx, connect.NewRequest(&skiftv1.ApplyPatchRequest{
+	filed, err := g.graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
 		RequestId: "cli-spec-gate-" + step, Project: skiftProject,
 		Ops: []*skiftv1.PatchOp{
 			{Op: &skiftv1.PatchOp_CreateNode{CreateNode: &skiftv1.CreateNodeOp{
@@ -305,9 +305,9 @@ func (g *gateFixture) fileGate(ctx context.Context, runID, step, title string) {
 				From: "gate", To: g.nodeRef, Kind: skiftv1.EdgeKind_EDGE_KIND_BLOCKS,
 			}}},
 		},
-	}))
+	})
 	Expect(err).NotTo(HaveOccurred())
-	g.gateRef = filed.Msg.GetNodes()[0].GetReference()
+	g.gateRef = filed.GetNodes()[0].GetReference()
 	g.gateID = g.idOf(ctx, g.gateRef)
 	g.title = title
 }
@@ -433,4 +433,19 @@ var _ = Describe("runCLI's socket guard", Label("unit"), func() {
 // holds, for the specs that need no skift at all.
 func nodeID(n int) string {
 	return fmt.Sprintf("01HZZZZZZZZZZZZZZZZZZZZZ%02d", n)
+}
+
+// blockReason is what the gate mill filed because it could not go on with a
+// node says, or "" while there is none.
+func (g *gateFixture) blockReason(ctx context.Context, project, ref string) string {
+	GinkgoHelper()
+	res, err := g.graph.ListNodes(ctx, &skiftv1.ListNodesRequest{
+		Filter: &skiftv1.NodeFilter{Projects: []string{project}, Parent: ref, Labels: []string{"mill-blocked"}},
+		View:   skiftv1.View_VIEW_FULL,
+	})
+	Expect(err).NotTo(HaveOccurred())
+	if len(res.GetNodes()) == 0 {
+		return ""
+	}
+	return res.GetNodes()[len(res.GetNodes())-1].GetBody()
 }

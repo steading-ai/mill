@@ -56,7 +56,7 @@ var _ = Describe("The run's repository", Label(testsupport.DBLabel), func() {
 		Expect(seen.Forge).To(Equal(f.forge))
 	})
 
-	It("fails the run before a clone when the project has no repository, and holds the node rather than releasing it", func() {
+	It("fails the run before a clone when the project has no repository, and blocks the node behind a gate", func() {
 		var opened atomic.Int64
 		runner := f.runner(func(o *run.Options) {
 			o.Repositories = func(context.Context, *skiftv1.Project) (run.Repository, error) {
@@ -75,8 +75,8 @@ var _ = Describe("The run's repository", Label(testsupport.DBLabel), func() {
 		Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_FAILED))
 		node, err := f.client.Node(ctx, f.nodeRef)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(node.GetHold().GetReason()).To(HavePrefix("no repository"),
-			"held under the same reason rather than reclaimed into the same refusal")
+		Expect(f.blockReasonOf(ctx, f.nodeRef)).To(HavePrefix("no repository"),
+			"a gate with the same reason, rather than the node being reclaimed into the same refusal")
 		Expect(node.GetStatus()).To(Equal(skiftv1.Status_STATUS_OPEN))
 	})
 

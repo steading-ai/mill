@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -17,9 +18,9 @@ import (
 // branch has gone green. Fixed rather than derived, so a later Reconcile
 // call can tell "already told" from "not yet" by reading it back as
 // [currentBody] does for a moved sha: skift fences a label change against
-// whatever lease holds the node, which this reconciler never does, so
-// [skift.Client.CommentFinding]'s comment-only write is the only one that
-// can reach a claimed node at all.
+// whatever lease holds the node, which this reconciler does not on a claimed
+// one, so [skift.Client.CommentFinding]'s comment-only write is the only one
+// that can reach a claimed node at all, and only for a user principal.
 const greenCommentBody = "main is green now."
 
 // Healing keeps skift's picture of a red default branch honest: one open
@@ -79,6 +80,9 @@ func Reconcile(ctx context.Context, base *skift.Client, projects []string, findi
 	}
 
 	var actions []HealAction
+	// A refused comment or drop is one node's, so the pass goes on and
+	// reports it at the end.
+	var refused []error
 	for _, project := range projects {
 		client := base.Scoped(project)
 		nodes, err := client.Findings(ctx)
@@ -120,8 +124,11 @@ func Reconcile(ctx context.Context, base *skift.Client, projects []string, findi
 				continue
 			}
 			requestID := "mill-heal-comment-" + node.GetReference() + "-" + change
-			if err := client.CommentFinding(ctx, requestID, node.GetReference(), finding.Body); err != nil {
-				return actions, fmt.Errorf("healing: commenting %s: %w", node.GetReference(), err)
+			if err := asHolder(ctx, client, node.GetReference(), func(leaseID string) error {
+				return client.Comment(ctx, requestID, leaseID, node.GetReference(), finding.Body)
+			}); err != nil {
+				refused = append(refused, fmt.Errorf("healing: commenting %s: %w", node.GetReference(), err))
+				continue
 			}
 			actions = append(actions, HealAction{Key: finding.Key, Ref: node.GetReference(), Verb: "commented"})
 		}
@@ -133,8 +140,11 @@ func Reconcile(ctx context.Context, base *skift.Client, projects []string, findi
 			ref := node.GetReference()
 			if !node.GetClaimed() {
 				requestID := "mill-heal-drop-" + ref
-				if err := client.DropFinding(ctx, requestID, ref, "the branch this finding named is green again"); err != nil {
-					return actions, fmt.Errorf("healing: dropping %s: %w", ref, err)
+				if err := asHolder(ctx, client, ref, func(leaseID string) error {
+					return client.DropFinding(ctx, requestID, leaseID, ref, "the branch this finding named is green again")
+				}); err != nil {
+					refused = append(refused, fmt.Errorf("healing: dropping %s: %w", ref, err))
+					continue
 				}
 				actions = append(actions, HealAction{Ref: ref, Verb: "dropped"})
 				continue
@@ -148,12 +158,30 @@ func Reconcile(ctx context.Context, base *skift.Client, projects []string, findi
 			}
 			requestID := "mill-heal-green-" + ref
 			if err := client.CommentFinding(ctx, requestID, ref, greenCommentBody); err != nil {
-				return actions, fmt.Errorf("healing: commenting green on %s: %w", ref, err)
+				refused = append(refused, fmt.Errorf("healing: commenting green on %s: %w", ref, err))
+				continue
 			}
 			actions = append(actions, HealAction{Ref: ref, Verb: "commented-green"})
 		}
 	}
-	return actions, nil
+	return actions, errors.Join(refused...)
+}
+
+// asHolder runs one write on a finding under a lease claimed for it: skift
+// refuses an agent principal a write on a filed node it does not hold. A node
+// that cannot be claimed, because somebody holds it or something blocks it,
+// is written with no lease, which a user principal may still do for a
+// comment. A release that fails is left to the lease's expiry.
+func asHolder(ctx context.Context, client *skift.Client, ref string, write func(leaseID string) error) error {
+	claimed, err := client.Claim(ctx, ref)
+	if err != nil {
+		return write("")
+	}
+	leaseID := claimed.Lease.GetId()
+	defer func() {
+		_ = client.Release(ctx, leaseID, skiftv1.ReleaseReason_RELEASE_REASON_PREEMPTED, "mill: healing")
+	}()
+	return write(leaseID)
 }
 
 // currentBody is what a filed node has last been told, for comparison

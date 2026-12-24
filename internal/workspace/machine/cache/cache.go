@@ -365,7 +365,7 @@ func (s *Store) lock(ctx context.Context, lineage Lineage) (func(), error) {
 		// flock cannot be interrupted; the lock, once granted, is released
 		// by the close that follows it.
 		go func() {
-			<-locked
+			<-locked //nolint:errcheck // nobody is left to tell; the file is closed either way
 			_ = file.Close()
 		}()
 		return nil, fmt.Errorf("cache: waiting for the lock on %s: %w", path, ctx.Err())

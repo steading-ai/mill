@@ -805,7 +805,7 @@ func verifyArtifact(ctx context.Context, step Step) (Evidence, error) {
 // An `open` gate is a human who has not answered yet, which is pending
 // rather than failed — though a run parked at a gate is waiting on a lease
 // it has released, not polling. A `dropped` gate is the denial, and it is a
-// refusal: the run records the definition's deny_result and stops.
+// refusal: the run comments the definition's deny_result and stops.
 func verifyGate(ctx context.Context, step Step) (Evidence, error) {
 	kind := millv1.EvidenceKind_EVIDENCE_KIND_GATE
 	refuse := func(reason string, err error) (Evidence, error) {

@@ -262,7 +262,7 @@ for step in run.workflow.steps starting at run.current_step():
         sr := store.LatestStepRun(run, step)       # the attempt that filed it; there is no second one
         if g.status == done:     store.Close(sr, evidence{kind: gate, value: g.result}); run.gate_node_id = nil; continue
         if g.status == open:     skift.Release(node.lease_id, GATE); return   # nobody has answered yet
-        else:                    skift.Complete(node, deny_result); store.Fail(run, denied); return  # dropped: a denial
+        else:                    skift.Comment(node, deny_result); store.Fail(run, denied); skift.Release(node.lease_id, GATE); return  # dropped: a denial
 
     sr := store.StartStepRun(run, step)            # attempt = max+1 for (run, step)
     tok := store.IssueToken(sr, step.capabilities)
@@ -358,12 +358,12 @@ for slug in projects:                               # the worker's own project f
     sha, checks := forge.DefaultHead(slug); forge.Checks(sha)   # never skift — a probe result, not a write
     error?             -> warn; continue
     if checks failed: red[slug] = finding{key: repo+ref, title, body}   # keyed on the repository and its ref, not the sha
-converge skift's open healing nodes against red:
+converge skift's open healing nodes against red:            # a comment or drop is made under a lease claimed for it, when one can be had
     no node for a red finding    -> file bug{P1, agent, key label}; finding{heal-filed}
     node's body stale            -> comment the new body; finding{heal-commented}
     node for a finding gone green:
         unclaimed  -> drop it; finding{heal-dropped}
-        claimed    -> comment it green (never labelled: an update_node would need the lease this pass never holds); finding{heal-commented}
+        claimed    -> comment it green (never labelled: an update_node would need the lease this pass does not hold); finding{heal-commented}
 store.RecordReconciliation(findings)
 ```
 

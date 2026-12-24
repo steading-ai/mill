@@ -2694,7 +2694,7 @@ type FailRequest struct {
 	LeaseId string `protobuf:"bytes,1,opt,name=lease_id,json=leaseId,proto3" json:"lease_id,omitempty"`
 	// The run to fail.
 	RunId string `protobuf:"bytes,2,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
-	// Why, for the event log. The node's own result carries the gate's
+	// Why, for the event log. A comment on the node carries the gate's
 	// deny_result, which is what a human reads.
 	Reason        string `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields

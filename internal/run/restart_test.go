@@ -89,6 +89,27 @@ var _ = Describe("Restart", Label(testsupport.DBLabel), func() {
 		Expect(f.runOf(ctx)).To(BeNil())
 	})
 
+	// Scenario: A person restarts a run whose lease an agent worker holds
+	It("says another principal holds the lease it cannot release, and restarts", func() {
+		first := parkedAtImplement()
+		f.skift.ActAsAgent(ctx)
+		held, err := f.client.Claim(ctx, f.nodeRef)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = f.store.SetLease(ctx, connect.NewRequest(&millv1.SetLeaseRequest{
+			RunId: first.GetId(), LeaseId: held.Lease.GetId(),
+		}))
+		Expect(err).NotTo(HaveOccurred())
+		f.skift.ActAsPerson(ctx)
+
+		out := &bytes.Buffer{}
+		next, err := f.runner(func(o *run.Options) { o.Out = out }).Restart(ctx, f.nodeRef, "restart")
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(next.GetGeneration()).To(Equal(int64(2)))
+		Expect(out.String()).To(ContainSubstring("held by another principal"))
+		Expect(out.String()).NotTo(ContainSubstring("no longer live"))
+	})
+
 	// Scenario: A claim on a node whose run was abandoned opens the next generation
 	It("A claim on a node whose run was abandoned opens the next generation", func() {
 		By("given a node whose generation 1 is abandoned and nothing replaced it")

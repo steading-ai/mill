@@ -3,7 +3,6 @@ package skift
 import (
 	"context"
 	"fmt"
-	"slices"
 	"time"
 
 	"connectrpc.com/connect"
@@ -30,15 +29,10 @@ type Claimed struct {
 	Asked time.Time
 }
 
-// Claim takes a lease on one named node.
-//
-// Skift has no per-node claim: `ClaimNext` is the whole of the lease side's
-// admission, and it hands back whatever the ready set puts first. Naming the
-// node is therefore done the way skift's own harness does it — a label only
-// this claim knows, written before the claim and removed after it, with the
-// claim filtered to that label. The two label writes are ordinary patches
-// under `mill-` request ids, and a crash between them leaves a label a later
-// claim overwrites rather than a node in a wrong state.
+// Claim takes a lease on one named node, through skift's `Claim`: it claims
+// the node asked for or nothing, so naming the node takes no write of mill's
+// own to it, and a principal that may not change a node it does not yet hold
+// can still claim it.
 //
 // A node that is not ready is explained and refused. `mill run` does not
 // wait: the reason a node cannot be claimed is a thing to tell the operator,
@@ -51,89 +45,61 @@ func (c *Client) Claim(ctx context.Context, ref string) (*Claimed, error) {
 	if node.GetAssigneeKind() == skiftv1.AssigneeKind_ASSIGNEE_KIND_USER {
 		return nil, &UserNodeError{Ref: ref, Verb: "claim"}
 	}
-	if !node.GetReady() {
-		reasons, err := c.Explain(ctx, ref)
-		if err != nil {
-			return nil, err
-		}
-		return nil, &NotReadyError{Ref: ref, Reasons: reasons}
-	}
 
-	label := nonce("claim")
-	restore := slices.Clone(node.GetLabels())
-	if err := c.setLabels(ctx, "", nonce("label"), ref, append(slices.Clone(restore), label)); err != nil {
-		return nil, err
-	}
-
-	claimed, claimErr := c.claimLabelled(ctx, label, node.GetId())
-	leaseID := ""
-	if claimed != nil {
-		leaseID = claimed.Lease.GetId()
-	}
-	// The label is mill's bookkeeping and never the node's, so it comes off
-	// whether or not the claim succeeded. A failure to tidy up is reported
-	// only when there is nothing worse to report.
-	if err := c.setLabels(ctx, leaseID, nonce("label"), ref, restore); err != nil && claimErr == nil {
-		return nil, err
-	}
-	if claimErr != nil {
-		return nil, claimErr
-	}
-	return claimed, nil
-}
-
-// claimLabelled asks for the next ready node carrying label and insists it is
-// the node the caller meant.
-func (c *Client) claimLabelled(ctx context.Context, label, nodeID string) (*Claimed, error) {
 	asked := time.Now()
-	res, err := c.work.ClaimNext(ctx, connect.NewRequest(&skiftv1.ClaimNextRequest{
+	res, err := c.work.Claim(ctx, &skiftv1.ClaimRequest{
 		RequestId:  nonce("claim"),
-		Filter:     &skiftv1.NodeFilter{Projects: []string{c.project}, Labels: []string{label}},
+		Project:    c.project,
+		Node:       ref,
 		Ttl:        durationOrNil(c.options.ttl),
 		Harness:    HarnessName,
 		AgentRef:   c.options.agentRef,
 		SessionRef: c.options.sessionRef,
-	}))
+	})
 	if err != nil {
-		return nil, wrap("skift: claim", err)
+		return nil, c.refusedClaim(ctx, ref, err)
 	}
-	node, lease := res.Msg.GetNode(), res.Msg.GetLease()
-	if node == nil || lease == nil {
-		return nil, &NotReadyError{Ref: nodeID}
+	return &Claimed{Node: res.GetNode(), Lease: res.GetLease(), Project: res.GetProject(), Asked: asked}, nil
+}
+
+// refusedClaim is what a failed `Claim` means. It is never [ErrFenced], which
+// [wrap] would read into a refusal saying who else holds a lease: nothing was
+// claimed, so there was no lease to lose.
+func (c *Client) refusedClaim(ctx context.Context, ref string, err error) error {
+	switch connect.CodeOf(err) {
+	case connect.CodeFailedPrecondition:
+		if reasons, explainErr := c.Explain(ctx, ref); explainErr == nil && len(reasons) > 0 {
+			return &NotReadyError{Ref: ref, Reasons: reasons}
+		}
+	case connect.CodeUnimplemented:
+		return fmt.Errorf("skift: claim %s: this skift has no Claim call; mill needs skift v0.5.4 or later: %w", ref, err)
 	}
-	if node.GetId() != nodeID {
-		// A label only this claim knows cannot match another node, so this
-		// is a bug rather than a race. Give the lease back rather than hold
-		// one on work nobody asked for.
-		_ = c.Release(ctx, lease.GetId(), skiftv1.ReleaseReason_RELEASE_REASON_PREEMPTED, "mill: not the node asked for")
-		return nil, fmt.Errorf("skift: claim returned %s, not the node asked for", node.GetReference())
-	}
-	return &Claimed{Node: node, Lease: lease, Project: res.Msg.GetProject(), Asked: asked}, nil
+	return fmt.Errorf("skift: claim %s: %w", ref, err)
 }
 
 // Heartbeat renews a lease. A refusal is [ErrFenced]: the lease expired and
 // somebody else holds the node, which is the signal to stop.
 func (c *Client) Heartbeat(ctx context.Context, leaseID string, ttl time.Duration) (*skiftv1.Lease, error) {
-	res, err := c.work.Heartbeat(ctx, connect.NewRequest(&skiftv1.HeartbeatRequest{
+	res, err := c.work.Heartbeat(ctx, &skiftv1.HeartbeatRequest{
 		RequestId: nonce("heartbeat"),
 		LeaseId:   leaseID,
 		Ttl:       durationOrNil(ttl),
-	}))
+	})
 	if err != nil {
 		return nil, wrap("skift: heartbeat", err)
 	}
-	return res.Msg.GetLease(), nil
+	return res.GetLease(), nil
 }
 
 // Release ends a lease with a reason. There is no Release on the done path:
 // the completing patch releases the lease as part of itself.
 func (c *Client) Release(ctx context.Context, leaseID string, reason skiftv1.ReleaseReason, detail string) error {
-	_, err := c.work.Release(ctx, connect.NewRequest(&skiftv1.ReleaseRequest{
+	_, err := c.work.Release(ctx, &skiftv1.ReleaseRequest{
 		RequestId: nonce("release"),
 		LeaseId:   leaseID,
 		Reason:    reason,
 		Detail:    detail,
-	}))
+	})
 	return wrap("skift: release", err)
 }
 
@@ -153,7 +119,7 @@ type TokenCounts struct {
 // under. Skift sums records per attempt, and each report renews the lease,
 // so posting per step is both the contract's shape and a second heartbeat.
 func (c *Client) ReportUsage(ctx context.Context, leaseID, ref, model string, counts TokenCounts) error {
-	_, err := c.work.ReportUsage(ctx, connect.NewRequest(&skiftv1.ReportUsageRequest{
+	_, err := c.work.ReportUsage(ctx, &skiftv1.ReportUsageRequest{
 		RequestId:        nonce("usage"),
 		Project:          c.project,
 		LeaseId:          leaseID,
@@ -163,7 +129,7 @@ func (c *Client) ReportUsage(ctx context.Context, leaseID, ref, model string, co
 		OutputTokens:     counts.OutputTokens,
 		CacheReadTokens:  counts.CacheReadTokens,
 		CacheWriteTokens: counts.CacheWriteTokens,
-	}))
+	})
 	return wrap("skift: report usage", err)
 }
 
@@ -185,14 +151,14 @@ func durationOrNil(d time.Duration) *durationpb.Duration {
 // answer proves both that the service is there and that this account reaches
 // it as a principal.
 func (c *Client) Ready(ctx context.Context, projects []string, kind skiftv1.AssigneeKind) ([]*skiftv1.Node, error) {
-	res, err := c.work.Ready(ctx, connect.NewRequest(&skiftv1.ReadyRequest{
+	res, err := c.work.Ready(ctx, &skiftv1.ReadyRequest{
 		Filter: &skiftv1.NodeFilter{Projects: projects, AssigneeKind: kind},
 		View:   skiftv1.View_VIEW_REFS,
-	}))
+	})
 	if err != nil {
 		return nil, fmt.Errorf("skift: ready: %w", err)
 	}
-	return res.Msg.GetNodes(), nil
+	return res.GetNodes(), nil
 }
 
 // claimChunk bounds one ClaimNext request inside a longer wait. Skift
@@ -222,7 +188,7 @@ func (c *Client) ClaimNext(ctx context.Context, projects, labels []string, wait 
 	deadline := time.Now().Add(wait)
 	for {
 		asked := time.Now()
-		res, err := c.work.ClaimNext(ctx, connect.NewRequest(&skiftv1.ClaimNextRequest{
+		res, err := c.work.ClaimNext(ctx, &skiftv1.ClaimNextRequest{
 			RequestId: requestID,
 			Filter: &skiftv1.NodeFilter{
 				Projects:     projects,
@@ -234,12 +200,12 @@ func (c *Client) ClaimNext(ctx context.Context, projects, labels []string, wait 
 			Harness:    HarnessName,
 			AgentRef:   c.options.agentRef,
 			SessionRef: c.options.sessionRef,
-		}))
+		})
 		if err != nil {
 			return nil, wrap("skift: claim next", err)
 		}
-		if node, lease := res.Msg.GetNode(), res.Msg.GetLease(); node != nil && lease != nil {
-			return &Claimed{Node: node, Lease: lease, Project: res.Msg.GetProject(), Asked: asked}, nil
+		if node, lease := res.GetNode(), res.GetLease(); node != nil && lease != nil {
+			return &Claimed{Node: node, Lease: lease, Project: res.GetProject(), Asked: asked}, nil
 		}
 		if !time.Now().Before(deadline) {
 			return nil, nil

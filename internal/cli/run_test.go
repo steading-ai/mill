@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"connectrpc.com/connect"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -466,10 +464,10 @@ var _ = Describe("mill run", func() {
 			Expect(stderr.String()).To(ContainSubstring("skift project update " + skiftProject + " --vcs-url"))
 			Expect(stderr.String()).NotTo(ContainSubstring("label"))
 			Expect(filepath.Glob(filepath.Join(workspaces, "*", "*"))).To(BeEmpty(), "nothing was cloned")
-			res, err := g.graph.GetNode(ctx, connect.NewRequest(&skiftv1.GetNodeRequest{Project: skiftProject, Node: g.nodeRef}))
+			res, err := g.graph.GetNode(ctx, &skiftv1.GetNodeRequest{Project: skiftProject, Node: g.nodeRef})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(res.Msg.GetNode().GetClaimed()).To(BeTrue(), "the failed run's lease is still held, so the node is not reclaimed into the same refusal")
-			Expect(res.Msg.GetNode().GetHold().GetReason()).To(HavePrefix("no repository"))
+			Expect(res.GetNode().GetClaimed()).To(BeTrue(), "the failed run's lease is still held, so the node is not reclaimed into the same refusal")
+			Expect(g.blockReason(ctx, skiftProject, g.nodeRef)).To(HavePrefix("no repository"))
 		})
 	})
 

@@ -3,13 +3,14 @@ package cli
 import (
 	"bytes"
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 
 	"connectrpc.com/connect"
+	connectv2 "connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/spf13/cobra"
@@ -451,9 +452,10 @@ var _ = Describe("The doctor's skift probe over an address", Label("unit"), func
 
 	// refusing is the address of a skift that answers Ready with code.
 	refusing := func(code connect.Code) string {
-		route, h := skiftv1connect.NewWorkServiceHandler(&refusingWork{code: code})
 		mux := http.NewServeMux()
-		mux.Handle(route, h)
+		served := connectv2.NewServer()
+		skiftv1connect.RegisterWorkServiceHandler(served, &refusingWork{code: code})
+		connecthttp.Mount(mux, served)
 		server := httptest.NewServer(mux)
 		DeferCleanup(server.Close)
 		return server.URL
@@ -518,6 +520,6 @@ type refusingWork struct {
 	code connect.Code
 }
 
-func (r *refusingWork) Ready(context.Context, *connect.Request[skiftv1.ReadyRequest]) (*connect.Response[skiftv1.ReadyResponse], error) {
-	return nil, connect.NewError(r.code, errors.New("refused"))
+func (r *refusingWork) Ready(context.Context, *skiftv1.ReadyRequest) (*skiftv1.ReadyResponse, error) {
+	return nil, connectv2.NewError(connectv2.Code(r.code), "refused")
 }

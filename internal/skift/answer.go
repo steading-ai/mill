@@ -3,8 +3,6 @@ package skift
 import (
 	"context"
 
-	"connectrpc.com/connect"
-
 	skiftv1 "github.com/steading-ai/skift/gen/skift/v1"
 )
 
@@ -26,8 +24,7 @@ import (
 // from the run loop.
 func (c *Client) AnswerGate(ctx context.Context, requestID, ref string, approve bool, result *skiftv1.Result) error {
 	// A denial is a drop with no cascade: the gate goes and the node it
-	// blocked stays, so the run can complete that node with the gate's
-	// deny_result and say why.
+	// blocked stays, open and blocked, for the run to say why on it.
 	op := &skiftv1.PatchOp{Op: &skiftv1.PatchOp_DropNode{DropNode: &skiftv1.DropNodeOp{
 		Node:   ref,
 		Reason: skiftv1.DropReason_DROP_REASON_OTHER,
@@ -39,12 +36,12 @@ func (c *Client) AnswerGate(ctx context.Context, requestID, ref string, approve 
 			Result: result,
 		}}}
 	}
-	_, err := c.graph.ApplyPatch(ctx, connect.NewRequest(&skiftv1.ApplyPatchRequest{
+	_, err := c.graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
 		RequestId: requestID,
 		Project:   c.project,
 		Ops:       []*skiftv1.PatchOp{op},
 		View:      skiftv1.View_VIEW_REFS,
-	}))
+	})
 	return wrap("skift: answer gate "+ref, err)
 }
 

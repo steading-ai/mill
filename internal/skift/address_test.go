@@ -7,6 +7,8 @@ import (
 	"sync"
 
 	"connectrpc.com/connect"
+	connectv2 "connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -24,12 +26,15 @@ var _ = Describe("Dialling skift by address", Label("unit"), func() {
 		var path string
 		var header http.Header
 		mux := http.NewServeMux()
-		route, handler := skiftv1connect.NewGraphServiceHandler(skiftv1connect.UnimplementedGraphServiceHandler{})
-		mux.Handle(route, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		skiftMux := http.NewServeMux()
+		served := connectv2.NewServer()
+		skiftv1connect.RegisterGraphServiceHandler(served, skiftv1connect.UnimplementedGraphServiceHandler{})
+		connecthttp.Mount(skiftMux, served)
+		mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
 			path, header = r.URL.Path, r.Header.Clone()
 			mu.Unlock()
-			handler.ServeHTTP(w, r)
+			skiftMux.ServeHTTP(w, r)
 		}))
 		server := httptest.NewServer(mux)
 		DeferCleanup(server.Close)

@@ -92,7 +92,7 @@ Nothing moves to a later milestone until the current one is used daily. A milest
 - **R-1** Claim ready nodes from skift with `ClaimNext` under a fenced lease, filtered by the projects and labels the mill is configured for. Heartbeat the lease; release it with a reason on failure.
 - **R-2** Claim across projects. The unit of configuration is "which projects and label filters," not "which epic."
 - **R-3** Concurrency is a cap, not a mode. Concurrency one is a valid configuration; the design assumes N.
-- **R-4** Never claim, complete, drop, reclassify, or unlink a gate — including one mill filed. Skift will not stop mill from doing so while mill runs as the operator's principal (every gate veto in `policy/skift.rego` is scoped to non-user principals, by design — ADR-009); this is mill's own discipline, enforced in mill's code and tested. Prepare a gate with a node it depends on; never touch the gate.
+- **R-4** Never claim, complete, drop, reclassify, or unlink a gate — including one mill filed. Skift refuses most of these to an `agent` principal, but none of them while mill runs as the operator's `user` principal (every gate veto in `policy/skift.rego` is scoped to non-user principals, by design — ADR-009); either way this is mill's own discipline, enforced in mill's code and tested. Prepare a gate with a node it depends on; never touch the gate.
 - **R-5** Grouping nodes (children, no criteria) are closed as bookkeeping when skift makes them ready — as the harness does today.
 
 ### 6.2 Workflow selection
@@ -131,7 +131,7 @@ Nothing moves to a later milestone until the current one is used daily. A milest
 - **R-19** Every human decision is a skift gate the mill files, blocking the node's next step: plan approval, an open question `/think` could not resolve, merge, deploy, and any `needs-human` verdict.
 - **R-20** The mill does not notify. It files the gate; skift's notifier (thicket, to Slack or a phone) carries it. The answer arrives as the gate's completion in skift, and the run continues from the ledger.
 - **R-21** Auto-approval is a workflow policy, per gate, stated in the definition: e.g. plan approval is automatic when `review-plan` returns `approve` and the tier is at most `feature`. Every auto-approval is recorded as such.
-- **R-22** A gate that is denied ends the run with the reason as the node's result. The workflow may define a `revise` branch for plan denial; it may not loop unbounded.
+- **R-22** A gate that is denied ends the run with the reason as a comment on the node, which stays open. The workflow may define a `revise` branch for plan denial; it may not loop unbounded.
 
 ### 6.6 Verification and review
 

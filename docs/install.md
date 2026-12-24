@@ -11,7 +11,7 @@ This guide shows how to install mill beside a skift it works from, and ends with
 
 Every release also carries its archives and rpms on its [release page](https://github.com/steading-ai/mill/releases). [How to verify a release](verifying-a-release.md) checks any of them by hand. Linux is the only platform any check covers. The darwin archives and the formula's macOS branches ship, but nothing has verified them yet ([ADR-019](adrs/019-releases.md)).
 
-Whichever you choose, mill needs a skift it can reach, by socket or by address, and a skift principal for the account it runs as. A worker also needs `node` for its sidecar and `git` for its clones. The rpm, the image and the formula bring both.
+Whichever you choose, mill needs a skift it can reach, by socket or by address, and a skift principal for the account it runs as: an `agent` principal of its own, or your own `user` principal ([Domain model §Principal](domain-model.md#principal)). The skift must be v0.5.4 or later. For an `agent` it must also take usage reports from one, which no release up to v0.5.5 does. A worker also needs `node` for its sidecar and `git` for its clones. The rpm, the image and the formula bring both.
 
 ## From the rpm
 
@@ -60,7 +60,14 @@ docker compose --env-file mill.env run --rm skift skift admin bootstrap 65532 <o
 docker compose --env-file mill.env exec skift skift project create <project> --vcs-url <repository>
 ```
 
-`65532` is the uid both images run as, so mill is the principal that bootstrap creates. Set `MILL_PROJECT` in `mill.env` to the project's slug, and restart mill:
+`65532` is the uid both images run as, so mill is the principal that bootstrap creates, a `user`. To run mill as an `agent` instead, which holds no authority over your gates, bootstrap yourself first under your own uid and then mill, which joins your organization:
+
+```sh
+docker compose --env-file mill.env run --rm skift skift admin bootstrap <your-uid> <organization>
+docker compose --env-file mill.env run --rm skift skift admin bootstrap --kind agent 65532 <organization>
+```
+
+A uid already bootstrapped as one kind is refused as another, so choose before the first start. Set `MILL_PROJECT` in `mill.env` to the project's slug, and restart mill:
 
 ```sh
 docker compose --env-file mill.env restart mill

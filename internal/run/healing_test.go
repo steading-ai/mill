@@ -184,6 +184,50 @@ var _ = Describe("The healing reconciler", Label(testsupport.DBLabel), func() {
 		Expect(counting.applyPatchCount()).To(Equal(before))
 	})
 
+	It("keeps a finding current and drops it as an agent principal", func() {
+		f.skift.ActAsAgent(ctx)
+		red := redMain("red-main:group/thing:main", "first: "+strings.Repeat("a", 40))
+		_, err := run.Reconcile(ctx, base, []string{project}, []run.Finding{red})
+		Expect(err).NotTo(HaveOccurred())
+
+		moved := red
+		moved.Body = "second: " + strings.Repeat("b", 40)
+		actions, err := run.Reconcile(ctx, base, []string{project}, []run.Finding{moved})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(actions).To(HaveLen(1))
+		Expect(actions[0].Verb).To(Equal("commented"))
+
+		actions, err = run.Reconcile(ctx, base, []string{project}, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(actions).To(HaveLen(1))
+		Expect(actions[0].Verb).To(Equal("dropped"))
+		Expect(base.Findings(ctx)).To(BeEmpty())
+	})
+
+	It("carries on past a finding an agent cannot write, and writes it once it is free", func() {
+		f.skift.ActAsAgent(ctx)
+		second := f.secondProject(ctx)
+		red := redMain("red-main:group/thing:main", "first: "+strings.Repeat("a", 40))
+		filed, err := run.Reconcile(ctx, base, []string{project}, []run.Finding{red})
+		Expect(err).NotTo(HaveOccurred())
+		held, err := base.Claim(ctx, filed[0].Ref)
+		Expect(err).NotTo(HaveOccurred())
+
+		moved := red
+		moved.Body = "second: " + strings.Repeat("b", 40)
+		theirs := run.Finding{Key: "red-main:group/theirs:main", Project: second, Title: "red", Body: "red"}
+		actions, err := run.Reconcile(ctx, base, []string{project, second}, []run.Finding{moved, theirs})
+		Expect(err).To(MatchError(ContainSubstring("healing: commenting " + filed[0].Ref)))
+		Expect(actions).To(HaveLen(1))
+		Expect(actions[0].Verb).To(Equal("filed"), "the next project was still healed")
+
+		Expect(base.Release(ctx, held.Lease.GetId(), skiftv1.ReleaseReason_RELEASE_REASON_PREEMPTED, "spec")).To(Succeed())
+		actions, err = run.Reconcile(ctx, base, []string{project, second}, []run.Finding{moved, theirs})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(actions).To(HaveLen(1))
+		Expect(actions[0].Verb).To(Equal("commented"))
+	})
+
 	It("routes each project's finding into its own project, never the other's", func() {
 		second := f.secondProject(ctx)
 		mine := redMain("red-main:group/mine:main", "red: "+strings.Repeat("a", 40))

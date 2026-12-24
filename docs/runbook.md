@@ -319,12 +319,12 @@ leftover rather than the wrong workflow it caused to be chosen.
   reclaimed.** Selection ending in a bad config (an unknown workflow, a
   missing or malformed `build-workflow` definition, an assessment that
   exhausted its retries) or the run's machine going missing (a lost
-  sandbox) leaves the run `failed` and holds the node in skift under the
-  failure's own reason — `skift node show <node>` says why. Holding is
-  independent of a node's open/closed status, so `mill restart <node>` (a
-  fresh generation) or `mill rerun <run> --from <step>` (retrying this one)
-  do not by themselves make the node claimable again; a person clears the
-  hold first, with `skift unhold <node> --reason ...`.
+  sandbox) leaves the run `failed` and files a gate, labelled `mill-blocked`,
+  that blocks the node under the failure's own reason — `skift node show <node>`
+  names it. Fix the cause, then `mill restart <node>` (a fresh generation) or
+  `mill rerun <run> --from <step>` (retrying this one), and only then complete
+  the gate with `skift complete <gate> --result "..."`: the node is claimable
+  as soon as you do. Dropping the gate instead leaves the node blocked for good.
 
 ## A feature is delivered through the gate
 

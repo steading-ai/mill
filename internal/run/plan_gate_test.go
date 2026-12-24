@@ -245,7 +245,7 @@ var _ = Describe("Plan approval", Label(testsupport.DBLabel), func() {
 			Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_DONE))
 		})
 
-		It("fails the run with the step's deny_result when the gate is dropped", func() {
+		It("fails the run with the step's deny_result as a comment when the gate is dropped", func() {
 			// A dropped gate never satisfies the edge out of it, so the run
 			// that records the denial is the one still holding the lease:
 			// single-run mode, where the ask goes to the terminal.
@@ -260,11 +260,8 @@ var _ = Describe("Plan approval", Label(testsupport.DBLabel), func() {
 			Expect(person.answered()[0].Title).To(Equal("Approve the plan for " + f.nodeRef + "?"))
 			Expect(f.theGate(ctx).GetStatus()).To(Equal(skiftv1.Status_STATUS_DROPPED))
 
-			result, err := f.result(ctx)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(result.GetBody()).To(ContainSubstring("rejected at the plan-approval gate"))
-			Expect(result.GetBody()).To(ContainSubstring("nothing was implemented and the run stopped"))
-			Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_FAILED))
+			f.expectDenied(ctx, "rejected at the plan-approval gate")
+			f.expectDenied(ctx, "nothing was implemented and the run stopped")
 			Expect(closedSteps(f.inspect(ctx))).NotTo(HaveKey("implement"))
 		})
 

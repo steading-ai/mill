@@ -7,12 +7,12 @@
 
 [tools]
 python = "3.14.9"
-go = "1.26.10"
-golangci-lint = "2.13.2"
+go = "1.27.5"
+golangci-lint = "2.15.0"
 buf = "1.72.0"
 sqlc = "1.31.1"
 "aqua:pressly/goose" = "3.28.0"
-ginkgo = "2.32.1"
+ginkgo = "2.34.0"
 node = "24.22.1"
 pnpm = "10.20.0"
 hk = "1.57.0"

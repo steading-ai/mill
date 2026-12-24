@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"connectrpc.com/connect"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -139,11 +138,9 @@ var _ = Describe("mill serve --work", Label(testsupport.DBLabel), func() {
 			return err
 		}, time.Minute, 50*time.Millisecond).Should(Succeed(), stderr.String())
 
-		By("it claims the node, fails the run, and skift holds the node with a reason naming the missing repository")
+		By("it claims the node, fails the run, and a gate blocks the node, naming the missing repository")
 		Eventually(func() string {
-			res, err := g.graph.GetNode(ctx, connect.NewRequest(&skiftv1.GetNodeRequest{Project: skiftProject, Node: g.nodeRef}))
-			Expect(err).NotTo(HaveOccurred())
-			return res.Msg.GetNode().GetHold().GetReason()
+			return g.blockReason(ctx, skiftProject, g.nodeRef)
 		}, time.Minute, 100*time.Millisecond).Should(HavePrefix("no repository"), stderr.String())
 
 		out, err := runCLI(ctx, socket, "status", "--status", "failed")
@@ -160,7 +157,7 @@ var _ = Describe("mill serve --work", Label(testsupport.DBLabel), func() {
 
 	It("with no --project configured, claims a ready node from a project it was never told about", func(ctx SpecContext) {
 		// Neither project names a repository, so each claim fails fast and
-		// holds its node (the spec above) instead of looping on whichever
+		// blocks its node (the spec above) instead of looping on whichever
 		// project is claimed first — what is under test here is the filter,
 		// not how long a real clone takes.
 		//
@@ -209,9 +206,7 @@ var _ = Describe("mill serve --work", Label(testsupport.DBLabel), func() {
 			Should(ContainSubstring("projects=[]"), "an unconfigured worker's filter is empty, not defaulted to one project")
 
 		Eventually(func() string {
-			res, err := g.graph.GetNode(ctx, connect.NewRequest(&skiftv1.GetNodeRequest{Project: other, Node: otherRef}))
-			Expect(err).NotTo(HaveOccurred())
-			return res.Msg.GetNode().GetHold().GetReason()
+			return g.blockReason(ctx, other, otherRef)
 		}, time.Minute, 100*time.Millisecond).Should(HavePrefix("no repository"),
 			"claimed from the second project, which the command line never named")
 	})
@@ -253,15 +248,13 @@ var _ = Describe("mill serve --work", Label(testsupport.DBLabel), func() {
 		}, time.Minute, 50*time.Millisecond).Should(Succeed(), stderr.String())
 
 		Eventually(func() string {
-			res, err := g.graph.GetNode(ctx, connect.NewRequest(&skiftv1.GetNodeRequest{Project: skiftProject, Node: g.nodeRef}))
-			Expect(err).NotTo(HaveOccurred())
-			return res.Msg.GetNode().GetHold().GetReason()
+			return g.blockReason(ctx, skiftProject, g.nodeRef)
 		}, time.Minute, 100*time.Millisecond).Should(HavePrefix("no repository"), "the configured project's own node is claimed")
 
 		Consistently(func() bool {
-			res, err := g.graph.GetNode(ctx, connect.NewRequest(&skiftv1.GetNodeRequest{Project: other, Node: otherRef}))
+			res, err := g.graph.GetNode(ctx, &skiftv1.GetNodeRequest{Project: other, Node: otherRef})
 			Expect(err).NotTo(HaveOccurred())
-			return res.Msg.GetNode().GetClaimed()
+			return res.GetNode().GetClaimed()
 		}, 3*time.Second, 250*time.Millisecond).Should(BeFalse(), "the filter names only "+skiftProject+"; the second project's node is never claimed")
 	})
 })
