@@ -3,9 +3,9 @@ package skift
 import (
 	"context"
 	"fmt"
-	"slices"
 	"time"
 
+	"connectrpc.com/connect"
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	skiftv1 "github.com/steading-ai/skift/gen/skift/v1"
@@ -29,15 +29,10 @@ type Claimed struct {
 	Asked time.Time
 }
 
-// Claim takes a lease on one named node.
-//
-// Skift has no per-node claim: `ClaimNext` is the whole of the lease side's
-// admission, and it hands back whatever the ready set puts first. Naming the
-// node is therefore done the way skift's own harness does it — a label only
-// this claim knows, written before the claim and removed after it, with the
-// claim filtered to that label. The two label writes are ordinary patches
-// under `mill-` request ids, and a crash between them leaves a label a later
-// claim overwrites rather than a node in a wrong state.
+// Claim takes a lease on one named node, through skift's `Claim`: it claims
+// the node asked for or nothing, so naming the node takes no write of mill's
+// own to it, and a principal that may not change a node it does not yet hold
+// can still claim it.
 //
 // A node that is not ready is explained and refused. `mill run` does not
 // wait: the reason a node cannot be claimed is a thing to tell the operator,
@@ -50,64 +45,36 @@ func (c *Client) Claim(ctx context.Context, ref string) (*Claimed, error) {
 	if node.GetAssigneeKind() == skiftv1.AssigneeKind_ASSIGNEE_KIND_USER {
 		return nil, &UserNodeError{Ref: ref, Verb: "claim"}
 	}
-	if !node.GetReady() {
-		reasons, err := c.Explain(ctx, ref)
-		if err != nil {
-			return nil, err
-		}
-		return nil, &NotReadyError{Ref: ref, Reasons: reasons}
-	}
 
-	label := nonce("claim")
-	restore := slices.Clone(node.GetLabels())
-	if err := c.setLabels(ctx, "", nonce("label"), ref, append(slices.Clone(restore), label)); err != nil {
-		return nil, err
-	}
-
-	claimed, claimErr := c.claimLabelled(ctx, label, node.GetId())
-	leaseID := ""
-	if claimed != nil {
-		leaseID = claimed.Lease.GetId()
-	}
-	// The label is mill's bookkeeping and never the node's, so it comes off
-	// whether or not the claim succeeded. A failure to tidy up is reported
-	// only when there is nothing worse to report.
-	if err := c.setLabels(ctx, leaseID, nonce("label"), ref, restore); err != nil && claimErr == nil {
-		return nil, err
-	}
-	if claimErr != nil {
-		return nil, claimErr
-	}
-	return claimed, nil
-}
-
-// claimLabelled asks for the next ready node carrying label and insists it is
-// the node the caller meant.
-func (c *Client) claimLabelled(ctx context.Context, label, nodeID string) (*Claimed, error) {
 	asked := time.Now()
-	res, err := c.work.ClaimNext(ctx, &skiftv1.ClaimNextRequest{
+	res, err := c.work.Claim(ctx, &skiftv1.ClaimRequest{
 		RequestId:  nonce("claim"),
-		Filter:     &skiftv1.NodeFilter{Projects: []string{c.project}, Labels: []string{label}},
+		Project:    c.project,
+		Node:       ref,
 		Ttl:        durationOrNil(c.options.ttl),
 		Harness:    HarnessName,
 		AgentRef:   c.options.agentRef,
 		SessionRef: c.options.sessionRef,
 	})
 	if err != nil {
-		return nil, wrap("skift: claim", err)
+		return nil, c.refusedClaim(ctx, ref, err)
 	}
-	node, lease := res.GetNode(), res.GetLease()
-	if node == nil || lease == nil {
-		return nil, &NotReadyError{Ref: nodeID}
+	return &Claimed{Node: res.GetNode(), Lease: res.GetLease(), Project: res.GetProject(), Asked: asked}, nil
+}
+
+// refusedClaim is what a failed `Claim` means. It is never [ErrFenced], which
+// [wrap] would read into a refusal saying who else holds a lease: nothing was
+// claimed, so there was no lease to lose.
+func (c *Client) refusedClaim(ctx context.Context, ref string, err error) error {
+	switch connect.CodeOf(err) {
+	case connect.CodeFailedPrecondition:
+		if reasons, explainErr := c.Explain(ctx, ref); explainErr == nil && len(reasons) > 0 {
+			return &NotReadyError{Ref: ref, Reasons: reasons}
+		}
+	case connect.CodeUnimplemented:
+		return fmt.Errorf("skift: claim %s: this skift has no Claim call; mill needs skift v0.5.4 or later: %w", ref, err)
 	}
-	if node.GetId() != nodeID {
-		// A label only this claim knows cannot match another node, so this
-		// is a bug rather than a race. Give the lease back rather than hold
-		// one on work nobody asked for.
-		_ = c.Release(ctx, lease.GetId(), skiftv1.ReleaseReason_RELEASE_REASON_PREEMPTED, "mill: not the node asked for")
-		return nil, fmt.Errorf("skift: claim returned %s, not the node asked for", node.GetReference())
-	}
-	return &Claimed{Node: node, Lease: lease, Project: res.GetProject(), Asked: asked}, nil
+	return fmt.Errorf("skift: claim %s: %w", ref, err)
 }
 
 // Heartbeat renews a lease. A refusal is [ErrFenced]: the lease expired and

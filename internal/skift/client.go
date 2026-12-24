@@ -3,9 +3,10 @@
 //
 // The generated client is skift's own — the skift.v1 package is imported
 // from skift's module, at the commit go.mod pins — so nothing here
-// re-describes the wire. What it adds is the discipline docs/domain-model.md §Principal puts on mill and skift
-// does not enforce, because mill runs as the operator's `user` principal and
-// skift applies no gate veto to a user:
+// re-describes the wire. What it adds is the discipline
+// docs/domain-model.md §Principal puts on mill. Mill may run as the
+// operator's `user` principal, and skift applies no gate veto to a user, so
+// none of this can be left to the server:
 //
 //   - Every claim carries `harness: mill`, an `agent_ref` naming the worker
 //     and a `session_ref` naming the run, so "everything mill did" is a join
@@ -264,8 +265,8 @@ func RequestID(runID, step string, attempt int64) string {
 	return fmt.Sprintf("%s%s-%s-%d", RequestIDPrefix, runID, step, attempt)
 }
 
-// nonce is a request id for a write that belongs to no step run, such as the
-// pair of label writes a claim brackets itself with.
+// nonce is a request id for a write that belongs to no step run, such as a
+// claim itself or the comment on a finding.
 func nonce(what string) string {
 	buf := make([]byte, 8)
 	// crypto/rand.Read never returns an error; the signature keeps one for

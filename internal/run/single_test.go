@@ -80,7 +80,7 @@ var _ = Describe("Stopping a single run", Label(testsupport.DBLabel), func() {
 	It("hears out a claim the kill landed in, and gives it back", func() {
 		var single *run.Single
 		client := skift.New(&http.Client{Transport: &killedInFlight{
-			next: f.skift.HTTPClient().Transport, method: "/ClaimNext",
+			next: f.skift.HTTPClient().Transport, method: "/Claim",
 			kill: func() { single.Drain(); kill() },
 		}}, f.skift.BaseURL(), project)
 		single = run.NewSingle(f.runner(quick, func(o *run.Options) { o.Skift = client }), node)
