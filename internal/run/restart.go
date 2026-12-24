@@ -117,7 +117,9 @@ func (r *Runner) Restart(ctx context.Context, nodeRef, reason string) (*millv1.R
 // only to stop a worker that is still alive: there is nothing to take back
 // from a lease that is already gone. It is named in the output and the
 // restart carries on, because a restart that stopped there would leave the
-// node recoverable by nothing.
+// node recoverable by nothing. A lease another principal holds, as when a
+// person restarts an agent worker's run, is named as that and also carried
+// past: the recorded cancel stops the worker.
 func (r *Runner) preempt(ctx context.Context, old *millv1.Run, reason string) error {
 	lease := old.GetLeaseId()
 	if lease == "" {
@@ -131,6 +133,9 @@ func (r *Runner) preempt(ctx context.Context, old *millv1.Run, reason string) er
 	}
 	switch err := r.options.Skift.Release(ctx, lease,
 		skiftv1.ReleaseReason_RELEASE_REASON_PREEMPTED, reason); {
+	case errors.Is(err, skift.ErrNotHolder):
+		r.printf("lease %s is held by another principal, so skift will not release it from this one; "+
+			"%s stays claimed until its holder releases it or it expires\n", lease, old.GetNodeRef())
 	case errors.Is(err, skift.ErrFenced):
 		r.printf("lease %s is no longer live in skift; skipped the release\n", lease)
 	case err != nil:

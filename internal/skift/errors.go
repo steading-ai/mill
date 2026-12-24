@@ -20,6 +20,11 @@ var ErrUserNode = errors.New("skift: the node is assigned to a user; mill does n
 // to retry: the run is abandoned locally and the new holder owns it.
 var ErrFenced = errors.New("skift: the lease is not the node's current one")
 
+// ErrNotHolder is the [ErrFenced] refusal that says the lease is live and
+// belongs to another principal: nothing was lost, and only its holder can
+// write under it or release it.
+var ErrNotHolder = errors.New("skift: the lease is held by another principal")
+
 // UserNodeError names the node and the verb that was refused.
 type UserNodeError struct {
 	// Ref is the node reference.
@@ -52,36 +57,41 @@ func (e *NotReadyError) Error() string {
 	return fmt.Sprintf("skift: %s is not ready: %s", e.Ref, strings.Join(e.Reasons, "; "))
 }
 
-// fenced reports whether a Connect error is skift refusing a write because
-// the lease is stale or expired. Skift answers a fenced write with
-// FAILED_PRECONDITION; the message is what distinguishes it from the other
-// preconditions, and both halves are checked so a precondition of a
-// different kind is not mistaken for a fence.
-func fenced(err error) bool {
+// The messages of skift's lease refusals (its internal/domain/lease.go).
+// The wire carries no more than the code and the message, and the code is
+// shared with every other precondition.
+const (
+	notLive  = "lease is not live"
+	notHeld  = "lease is held by another principal"
+	noLease  = "node is held by a lease and the write carries none"
+	mismatch = "lease is not the node's current lease"
+)
+
+// refusal is the message of a FAILED_PRECONDITION, or "" for anything else.
+func refusal(err error) string {
 	var connectErr *connect.Error
-	if !errors.As(err, &connectErr) {
-		return false
+	if !errors.As(err, &connectErr) || connectErr.Code() != connect.CodeFailedPrecondition {
+		return ""
 	}
-	if connectErr.Code() != connect.CodeFailedPrecondition && connectErr.Code() != connect.CodeNotFound {
-		return false
-	}
-	message := strings.ToLower(connectErr.Message())
-	for _, mark := range []string{"lease", "fence", "expired", "stale"} {
-		if strings.Contains(message, mark) {
-			return true
-		}
-	}
-	return false
+	return connectErr.Message()
 }
 
 // wrap turns a Connect failure into an error the run loop can classify,
-// keeping the original for anything that wants to read the code.
+// keeping the original for anything that wants to read the code. Only a
+// lease refusal is [ErrFenced]: other preconditions name leases too, such
+// as a completion refused by a blocker, which says how to release one.
 func wrap(what string, err error) error {
 	if err == nil {
 		return nil
 	}
-	if fenced(err) {
-		return fmt.Errorf("%s: %w: %w", what, ErrFenced, err)
+	message := refusal(err)
+	if strings.Contains(message, notHeld) {
+		return fmt.Errorf("%s: %w: %w: %w", what, ErrFenced, ErrNotHolder, err)
+	}
+	for _, mark := range []string{notLive, noLease, mismatch} {
+		if strings.Contains(message, mark) {
+			return fmt.Errorf("%s: %w: %w", what, ErrFenced, err)
+		}
 	}
 	return fmt.Errorf("%s: %w", what, err)
 }
