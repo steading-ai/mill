@@ -11,7 +11,7 @@ This guide shows how to install mill beside a skift it works from, and ends with
 
 Every release also carries its archives and rpms on its [release page](https://github.com/steading-ai/mill/releases). [How to verify a release](verifying-a-release.md) checks any of them by hand. Linux is the only platform any check covers. The darwin archives and the formula's macOS branches ship, but nothing has verified them yet ([ADR-019](adrs/019-releases.md)).
 
-Whichever you choose, mill needs a skift it can reach, by socket or by address, and a skift principal for the account it runs as: an `agent` principal of its own, or your own `user` principal ([Domain model §Principal](domain-model.md#principal)). The skift must be v0.5.4 or later. For an `agent` it must also take usage reports from one, which no release up to v0.5.5 does. A worker also needs `node` for its sidecar and `git` for its clones. The rpm, the image and the formula bring both.
+Whichever you choose, mill needs a skift it can reach, by socket or by address, and a skift principal for the account it runs as: an `agent` principal of its own, or your own `user` principal ([Domain model §Principal](domain-model.md#principal)). The skift must be v0.5.4 or later. For an `agent` it must be v0.6.0 or later, the first release that takes usage reports from one. A worker also needs `node` for its sidecar and `git` for its clones. The rpm, the image and the formula bring both.
 
 ## From the rpm
 
