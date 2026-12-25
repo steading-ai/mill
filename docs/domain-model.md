@@ -399,7 +399,7 @@ Mill runs under a unix account on the host, and skift resolves the principal fro
 | `agent` | A principal of mill's own. The one to run mill as | Refuses it gates, holds and archiving, and confines its writes to what it holds or filed. It reports usage on a lease it holds. Its writes are not `human_touched` |
 | `user` | The operator. Mill on the operator's account, which existing installs are (ADR-006 §"A trust zone is the delegation mechanism", ADR-009) | The operator's authority: no gate veto, and every write of mill's counts as the operator's |
 
-A uid holds one principal, so an `agent` needs a unix account of its own (the packaged service's `mill`, the images' 65532) or a tailnet node of its own; on the operator's own account mill is the operator. `skift admin bootstrap --kind agent <uid> <organization>` creates one. Mill posts usage after every step, so an `agent` needs a skift that takes usage reports from one, which no release up to v0.5.5 does.
+A uid holds one principal, so an `agent` needs a unix account of its own (the packaged service's `mill`, the images' 65532) or a tailnet node of its own; on the operator's own account mill is the operator. `skift admin bootstrap --kind agent <uid> <organization>` creates one. Mill posts usage after every step, so an `agent` needs skift v0.6.0 or later, the first release that takes usage reports from one.
 
 What mill owes, whichever it is:
 
