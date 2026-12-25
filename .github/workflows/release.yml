@@ -268,7 +268,7 @@ jobs:
       # The archives were attested as they were built, so the manifest
       # links those attestations. Resource syntax:
       # https://packslip.dev/docs/resources/
-      - uses: jdx/packslip@v1.12.1
+      - uses: jdx/packslip@v1.12.2
         id: packslip
         with:
           artifacts: release/*.tar.gz
