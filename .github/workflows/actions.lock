@@ -33,7 +33,7 @@ workflows:
         - 'actions/download-artifact@v8.0.2'
         - 'actions/upload-artifact@v7.0.2'
         - 'jdx/mise-action@v5.6.2'
-        - 'jdx/packslip@v1.12.1'
+        - 'jdx/packslip@v1.12.2'
     '.github/workflows/site.yml':
         - 'actions/checkout@v7.0.1'
         - 'steading-ai/stead.ing@main'
@@ -124,9 +124,9 @@ dependencies:
         commit: 'sha1-409a78585f16b1cb5a75497118d8054c35839b01'
         owner_id: 216188
         repo_id: 738284564
-    'jdx/packslip@v1.12.1':
-        ref: 'v1.12.1'
-        commit: 'sha1-9c99dc0dc4b5607684826dfbb1ffbb1cb27f2041'
+    'jdx/packslip@v1.12.2':
+        ref: 'v1.12.2'
+        commit: 'sha1-0143771ed20a611e46ce3df90b8a60655a75af0b'
         owner_id: 216188
         repo_id: 1356006409
         uses:
