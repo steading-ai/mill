@@ -60,6 +60,10 @@ compose.yaml          PostgreSQL for local development; .env.example seeds .env
 
 - **What mill defends against** — `SECURITY.md`. Read it before calling anything a vulnerability.
 - **What mill is and is not** — `docs/prd.md` §1–§3, then `docs/core-principles.md`. The principles have teeth.
+
+| Rule | Enforced by |
+|---|---|
+| Cite a non-goal (`docs/prd.md` §3) only for the responsibility it names. When a feature is missing and no document rules on it, say it is undecided. | Nothing. It is a judgment about prose. |
 - **The model you are implementing** — `docs/domain-model.md`. Run, workflow, step, session, evidence, gate, workspace, principal.
 - **How the pieces fit** — `docs/architecture.md`: two faces, the request path, the harness adapter, the workspace socket, identity, failure.
 - **The store and the resume algorithm** — `docs/ledger.md`. The pseudocode there is the specification of the run loop.

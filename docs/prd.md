@@ -46,14 +46,14 @@ Not for: other operators, teams, or products. One deployment, one operator, unti
 
 ### Non-goals
 
-The mill is **just a workflow runner**, scoped the way skift was scoped to just project management. It does not:
+The mill is **just a workflow runner**, scoped the way skift was scoped to just project management. A workflow runner here takes one ready node, walks an ordered list of steps, closes each on evidence it verified, asks a person through a gate, and records enough to resume. Each non-goal below is a responsibility that has another owner or no place here, because every earlier attempt that took on a second one stopped being used ([ADR-001](adrs/001-just-a-workflow-runner.md)). A non-goal rules out the responsibility it names. It is not on its own the reason some other feature is missing. It does not:
 
 - **Plan, decompose, or prioritize.** Skift holds the plan. If a node needs decomposition, the workflow files child nodes in skift and stops; it does not decide what runs next.
 - **Hold a backlog.** No local queue, no shadow state of what is ready. `skift ready` is the truth.
 - **Sandbox.** It hands each step a workspace handle; what enforces isolation behind that handle belongs to [croft](https://github.com/steading-ai/wiki/blob/main/pages/croft.md), Steading's sandbox runtime, which doesn't exist yet. Until it does, mill's `machine` workspace gives each run its own systemd-nspawn machine behind the same handle ([docs/sandbox.md](sandbox.md), [ADR-018](adrs/018-a-runs-sandbox-is-a-systemd-nspawn-machine.md), §6.8).
 
 - **Converse.** No chat surface, no personas. Questions and approvals become skift gates that thicket carries to a human.
-- **Be a general workflow engine.** It runs software-delivery workflows for one operator. Not Airflow, not Temporal, not a DAG scheduler for arbitrary jobs.
+- **Be a general workflow engine.** It runs software-delivery workflows over one skift node at a time, for one operator. Not Airflow, not Temporal, not a DAG scheduler for arbitrary jobs. A run does not start child runs or wait on them: work that needs several runs is filed in skift as several nodes, and skift decides what is ready. This limits what a run does, not how a definition is written. Reusing another workflow's steps, expanded into the run's one list when the workflow loads, is neither built nor ruled out.
 - **Be an interactive coding assistant.** Claude Code is that.
 
 Any feature that pulls toward one of these is the scope-creep signal. Cut it.
