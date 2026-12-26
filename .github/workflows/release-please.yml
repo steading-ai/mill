@@ -1,0 +1,108 @@
+# Keeps a release PR open that names the next version, and tags the commit
+# that merges it. It creates no GitHub release: the tag starts release.yml,
+# which does. It does nothing until the repository has the release App's
+# client ID in RELEASE_APP_CLIENT_ID.
+name: release-please
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: release-please
+    if: ${{ vars.RELEASE_APP_CLIENT_ID != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Holds the App's key, and admits only main and v* tags.
+    environment: release
+    permissions: {}
+    steps:
+      # An App token, not GITHUB_TOKEN: a tag or pull request that
+      # GITHUB_TOKEN pushes starts no workflow.
+      - id: token
+        uses: actions/create-github-app-token@v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+
+      # Before release-please runs: it opens no new release PR while a
+      # merged one is still labeled pending.
+      - name: Tag merged release PRs
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Not "gh pr list --label": that searches an index that lags a
+          # merge, and this job runs seconds after one.
+          # The $ names in the query are GraphQL variables, not the shell's.
+          # shellcheck disable=SC2016
+          merged="$(gh api graphql -f owner="${GH_REPO%/*}" -f name="${GH_REPO#*/}" -f query='
+            query($owner: String!, $name: String!) {
+              repository(owner: $owner, name: $name) {
+                pullRequests(states: MERGED, baseRefName: "main", labels: ["autorelease: pending"], first: 20) {
+                  nodes { number headRefName isCrossRepository mergeCommit { oid } }
+                }
+              }
+            }' --jq '.data.repository.pullRequests.nodes[]
+              | select((.isCrossRepository | not) and (.headRefName | startswith("release-please--")))
+              | "\(.number) \(.mergeCommit.oid)"')"
+          while read -r number sha; do
+            [ -n "$number" ] || continue
+            version="$(gh api "repos/$GH_REPO/contents/.release-please-manifest.json?ref=$sha" \
+              -H 'Accept: application/vnd.github.raw+json' | jq -er '."."')"
+            tag="v$version"
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+              { echo "::error::$tag is not a plain vX.Y.Z"; exit 1; }
+            if ! gh api "repos/$GH_REPO/git/ref/tags/$tag" >/dev/null 2>&1; then
+              # A release is immutable, so a stale release PR must not
+              # publish a version below one already tagged.
+              highest="$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/v" --jq '.[].ref' |
+                sed -n 's|^refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\)$|\1|p' | sort -V | tail -n 1)"
+              [ "$(printf '%s\n%s\n' "$highest" "$version" | sort -V | tail -n 1)" = "$version" ] ||
+                { echo "::error::#$number merged $tag, which is below v$highest; see docs/releasing.md"; exit 1; }
+              object="$(gh api "repos/$GH_REPO/git/tags" -f tag="$tag" -f message="$tag" \
+                -f object="$sha" -f type=commit --jq .sha)"
+              gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$object" >/dev/null
+            fi
+            tagged="$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)"
+            [ "$tagged" = "$sha" ] ||
+              { echo "::error::$tag is on $tagged, not on $sha, which #$number merged"; exit 1; }
+            gh label create 'autorelease: tagged' --force >/dev/null
+            gh pr edit "$number" --remove-label 'autorelease: pending' --add-label 'autorelease: tagged'
+            echo "tagged $tag at $sha"
+          done <<<"$merged"
+
+      # With no tag for the manifest's version, release-please has nothing
+      # to count from and proposes a wrong one.
+      - name: The manifest's version is tagged
+        id: baseline
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="$(gh api "repos/$GH_REPO/contents/.release-please-manifest.json?ref=main" \
+            -H 'Accept: application/vnd.github.raw+json' | jq -er '."."')"
+          if gh api "repos/$GH_REPO/git/ref/tags/v$version" >/dev/null 2>&1; then
+            echo "tagged=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "::warning::v$version is not tagged, so no release PR is updated until it is"
+            echo "tagged=false" >>"$GITHUB_OUTPUT"
+          fi
+
+      - uses: googleapis/release-please-action@v5.0.4
+        if: ${{ steps.baseline.outputs.tagged == 'true' }}
+        with:
+          token: ${{ steps.token.outputs.token }}
+          skip-github-release: true
