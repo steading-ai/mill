@@ -3,8 +3,11 @@ package run_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -17,11 +20,41 @@ import (
 	skiftv1 "github.com/steading-ai/skift/gen/skift/v1"
 
 	millv1 "github.com/steading-ai/mill/gen/mill/v1"
+	"github.com/steading-ai/mill/internal/evidence"
 	"github.com/steading-ai/mill/internal/harness"
 	"github.com/steading-ai/mill/internal/harness/fake"
 	"github.com/steading-ai/mill/internal/run"
 	"github.com/steading-ai/mill/internal/testsupport"
 )
+
+// claimSchema is one of the published contracts of the claim command.
+func claimSchema(which string) string {
+	GinkgoHelper()
+	body, err := os.ReadFile(filepath.Join("..", "..", "docs", "schemas", "claim-command-"+which+".schema.json"))
+	Expect(err).NotTo(HaveOccurred())
+	return string(body)
+}
+
+// claimInputs is what a command that appends its standard input to path was
+// sent, one object for each time it was asked, each held to the input schema.
+func claimInputs(path string) []map[string]any {
+	GinkgoHelper()
+	body, err := os.ReadFile(path) //nolint:gosec // a spec's own scratch file
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	Expect(err).NotTo(HaveOccurred())
+	var inputs []map[string]any
+	// The last line may be half written; every whole one ends in a newline.
+	lines := strings.Split(string(body), "\n")
+	for _, line := range lines[:len(lines)-1] {
+		var input map[string]any
+		Expect(json.Unmarshal([]byte(line), &input)).To(Succeed())
+		Expect(evidence.ValidateJSON(claimSchema("input"), input)).To(Succeed())
+		inputs = append(inputs, input)
+	}
+	return inputs
+}
 
 // claimScript is a claim command whose answer a spec changes while the worker
 // runs: the script is whatever was last written to it.
@@ -54,10 +87,98 @@ var _ = Describe("What the claim command says", Label("unit"), func() {
 			Expect(holding).To(Equal(want))
 		},
 		Entry("bytes that are not UTF-8", `printf 'caf\351 busy\n'`, "caf\uFFFD busy"),
-		Entry("a character cut by the output limit", `printf '%01023d\303\251' 0`, strings.Repeat("0", 1023)+"\uFFFD"),
+		Entry("a character cut by the reason limit", `printf '%01023d\303\251' 0`, strings.Repeat("0", 1023)+"\uFFFD"),
 		Entry("terminal control characters", `printf '\033]0;owned\007busy\ttoday\233\r\n'`, "]0;ownedbusy today\uFFFD"),
 		Entry("nothing but control characters", `printf '\033\007\n'`, "the claim command gave no reason"),
 	)
+
+	DescribeTable("claims",
+		func(ctx SpecContext, body string) {
+			holding, err := newClaimScript(body).command().Probe(ctx)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(holding).To(BeEmpty())
+		},
+		Entry("on exit 0 with nothing said", "exit 0"),
+		Entry("on exit 0 with text that is not an object", "echo 'fine by me'"),
+		Entry("on exit 0 with more text than an answer may be", "printf '%010000d' 0"),
+		Entry("when the answer says claim", `echo '{"decision": "claim"}'`),
+		Entry("when the answer has fields mill does not know", `echo '{"decision": "claim", "priority": 3}'`),
+		Entry("when the command closes its input unread", "exec <&-\nexit 0"),
+	)
+
+	DescribeTable("waits",
+		func(ctx SpecContext, body, want string) {
+			holding, err := newClaimScript(body).command().Probe(ctx)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(holding).To(Equal(want))
+		},
+		Entry("when the answer says wait", `echo '{"decision": "wait", "reason": "quota spent"}'`, "quota spent"),
+		Entry("when the answer is indented and spread over lines",
+			`printf '\n  {\n"decision": "wait",\n"reason": "quota spent"\n}\n'`, "quota spent"),
+		Entry("when the answer gives no reason", `echo '{"decision": "wait"}'`, "the claim command gave no reason"),
+		Entry("when the reason is null", `echo '{"decision": "wait", "reason": null}'`, "the claim command gave no reason"),
+		Entry("with only the first line of the reason, without control characters",
+			`printf '%s\n' '{"decision": "wait", "reason": "busy\u0007\ttoday\nsecond line"}'`, "busy today"),
+		Entry("with a long reason cut to 1 KiB",
+			`printf '{"decision": "wait", "reason": "%04000d"}' 0`, strings.Repeat("0", 1024)),
+		Entry("on exit 75 with the reason of an answer", `echo '{"decision": "wait", "reason": "quota spent"}'
+exit 75`, "quota spent"),
+		Entry("on exit 75 whatever the answer decides", `echo '{"decision": "claim", "reason": "quota spent"}'
+exit 75`, "quota spent"),
+		Entry("on exit 75 with the first line of an object that is no answer", `echo '{"why": "quota"}'
+exit 75`, `{"why": "quota"}`),
+	)
+
+	DescribeTable("fails closed on an answer it cannot use",
+		func(ctx SpecContext, body, want string) {
+			_, err := newClaimScript(body).command().Probe(ctx)
+
+			Expect(err).To(MatchError(HavePrefix("the claim command failed: " + want)))
+		},
+		Entry("invalid JSON", `echo '{"decision": '`, "exit 0: the answer is not valid JSON"),
+		Entry("text after the object", `echo '{"decision": "claim"}'
+echo done`, "exit 0: the answer is not valid JSON"),
+		Entry("no decision", `echo '{}'`, `exit 0: the answer has no "decision"`),
+		Entry("a misspelt key", `echo '{"Decision": "claim"}'`, `exit 0: the answer has no "decision"`),
+		Entry("an unknown decision", `echo '{"decision": "later"}'`,
+			`exit 0: "decision" is "later", not "claim" or "wait"`),
+		Entry("a reason that is not a string", `echo '{"decision": "claim", "reason": 3}'`,
+			`exit 0: "reason" is not a string`),
+		Entry("an object longer than an answer may be", `printf '{"decision": "claim", "pad": "%09000d"}' 0`,
+			"exit 0 with an answer longer than 8192 bytes"),
+		Entry("another exit status, whatever the answer says", `echo '{"decision": "claim"}'
+exit 1`, "exit 1"),
+	)
+
+	It("probes with a claim event and no filters", func(ctx SpecContext) {
+		sent := filepath.Join(GinkgoT().TempDir(), "sent")
+
+		_, err := newClaimScript("cat >>" + sent).command().Probe(ctx)
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(claimInputs(sent)).To(Equal([]map[string]any{
+			{"event": "claim", "projects": []any{}, "labels": []any{}, "running": float64(0)},
+		}))
+	})
+
+	It("documents examples that match the published schemas", func() {
+		body, err := os.ReadFile(filepath.Join("..", "..", "docs", "tools.md"))
+		Expect(err).NotTo(HaveOccurred())
+		_, section, found := strings.Cut(string(body), "**`claim_command` decides")
+		Expect(found).To(BeTrue())
+		section, _, found = strings.Cut(section, "**skift is reached")
+		Expect(found).To(BeTrue())
+
+		examples := regexp.MustCompile("(?s)```json\n(.*?)```").FindAllStringSubmatch(section, -1)
+		Expect(examples).To(HaveLen(2))
+		for i, which := range []string{"input", "output"} {
+			var document any
+			Expect(json.Unmarshal([]byte(examples[i][1]), &document)).To(Succeed())
+			Expect(evidence.ValidateJSON(claimSchema(which), document)).To(Succeed(), which)
+		}
+	})
 
 	It("names the signal that killed the command", func(ctx SpecContext) {
 		_, err := newClaimScript("kill -TERM $$").command().Probe(ctx)
@@ -162,6 +283,34 @@ var _ = Describe("The claim command", Label(testsupport.DBLabel), func() {
 		}, "no answer within 200ms"),
 	)
 
+	It("is sent the event, the worker's filters and the runs it has in flight", func() {
+		sent := filepath.Join(GinkgoT().TempDir(), "sent")
+		f.labelledNode(ctx, "a fix that stays in flight", "Change the README's first line.", "tonight")
+		f.script(fake.Script{Hold: true, Cancelled: fake.Terminal("stopped", nil, nil)})
+		worker := f.workerOver(f.runner(quick), func(o *run.WorkerOptions) {
+			o.ClaimCommand = newClaimScript("cat >>" + sent).command()
+			o.Projects = []string{project}
+			o.Labels = []string{"tonight"}
+			o.Concurrency = 2
+			o.Wait = time.Second
+		})
+		killable, kill := context.WithCancel(ctx)
+		done := startWorker(killable, worker)
+		DeferCleanup(func() {
+			kill()
+			Eventually(done, time.Minute).Should(Receive())
+		})
+
+		input := func(running int) map[string]any {
+			return map[string]any{
+				"event": "claim", "projects": []any{project}, "labels": []any{"tonight"}, "running": float64(running),
+			}
+		}
+		Eventually(func() []map[string]any { return claimInputs(sent) }, time.Minute, 100*time.Millisecond).
+			Should(ContainElement(input(1)))
+		Expect(claimInputs(sent)[0]).To(Equal(input(0)))
+	})
+
 	It("is killed by a stop, which ends the worker at once", func() {
 		pidFile := filepath.Join(GinkgoT().TempDir(), "pid")
 		script := newClaimScript("sleep 60 &\necho $! > " + pidFile + "\nwait")
@@ -198,7 +347,8 @@ var _ = Describe("The claim command", Label(testsupport.DBLabel), func() {
 		runID := f.runOfRef(ctx, node).GetId()
 
 		By("when the next worker starts while the command says not now")
-		script := newClaimScript("echo later\nexit 75")
+		sent := filepath.Join(GinkgoT().TempDir(), "sent")
+		script := newClaimScript("cat >>" + sent + "\necho later\nexit 75")
 		f.script(fake.Script{Hold: true, Cancelled: fake.Terminal("stopped", nil, nil)})
 		client, counter := f.counted()
 		journal := &bytes.Buffer{}
@@ -218,6 +368,11 @@ var _ = Describe("The claim command", Label(testsupport.DBLabel), func() {
 		By("then the run is left alone")
 		Eventually(next.ClaimHold, 5*time.Second, 20*time.Millisecond).Should(Equal("later"))
 		Consistently(counter.claims.Load, time.Second, 100*time.Millisecond).Should(BeZero())
+
+		Expect(claimInputs(sent)).NotTo(BeEmpty())
+		Expect(claimInputs(sent)[0]).To(Equal(map[string]any{
+			"event": "resume", "projects": []any{}, "labels": []any{}, "running": float64(0),
+		}))
 
 		By("and it is the first thing claimed once the command says go")
 		script.answer("exit 0")

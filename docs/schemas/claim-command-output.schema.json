@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "claim_command output",
+  "description": "The JSON answer a claim command may print on standard output, at most 8 KiB (docs/tools.md). Mill ignores properties it does not know.",
+  "type": "object",
+  "required": ["decision"],
+  "properties": {
+    "decision": {
+      "description": "Whether the worker claims now or waits and asks again.",
+      "type": "string",
+      "enum": ["claim", "wait"]
+    },
+    "reason": {
+      "description": "Why the worker waits. Cut to its first line and 1 KiB. Null is no reason.",
+      "type": ["string", "null"]
+    }
+  }
+}

@@ -32,8 +32,8 @@ type workOptions struct {
 	claimCommand  string
 }
 
-const claimCommandUsage = "command run before each claim: exit 0 claims, 75 waits with the reason on standard output, " +
-	"anything else waits and is logged; empty claims without asking"
+const claimCommandUsage = "command run before each claim, with JSON on stdin: exit 0 claims unless stdout is a JSON " +
+	"answer saying wait, 75 waits, anything else waits and is logged; empty claims without asking"
 
 // newWorkCommand is the worker face: ClaimNext against skift, then drive
 // the claimed node's run.
@@ -58,9 +58,11 @@ release is built around. The filters are the whole of the selection a worker
 makes: a node outside them is never claimed.
 
 --claim-command names a command to run before each claim, to say whether
-now is a good time. Exit 0 claims. Exit 75 waits, with the reason on the
-first line of standard output. Any other exit, or no answer within 30s,
-waits and is logged. It does not stop a run already in flight.
+now is a good time. It reads a JSON object on standard input. Exit 0 claims,
+unless standard output is a JSON answer saying {"decision": "wait"}. Exit 75
+waits, with the reason on the first line of standard output. Any other exit,
+or no answer within 30s, waits and is logged. It does not stop a run already
+in flight. docs/tools.md has the contract and its schemas.
 
 SIGTERM asks the worker to drain: it claims nothing more, and every run in
 flight finishes its current attempt and stops at its next step boundary,

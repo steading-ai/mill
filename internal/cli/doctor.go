@@ -124,7 +124,7 @@ func newDoctorCommand() *cobra.Command {
             is: a token that has expired, or lacks a permission the
             repository needs, fails here naming the credential
   notify    the configured notify command runs and accepts a probe notice
-  claim     the configured claim command runs and answers 0 or 75
+  claim     the configured claim command runs and gives an answer
   workspace the workspace kind in effect and, for machine, whether the
             sandbox root is btrfs
   isolation a session's own tools see dead paths for SKIFT_SOCKET and
@@ -656,7 +656,7 @@ func probeNotify(ctx context.Context, opts doctorOptions) probe {
 }
 
 // probeClaim runs the configured claim command once. "Not now" is an answer
-// and passes; a command that answers neither 0 nor 75 is one that keeps a
+// and passes; a command that gives no usable answer is one that keeps a
 // worker from ever claiming.
 func probeClaim(ctx context.Context, opts doctorOptions) probe {
 	command := run.ParseClaimCommand(opts.claimCommand)

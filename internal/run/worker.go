@@ -424,7 +424,7 @@ func (w *Worker) claim(ctx, claiming context.Context, wg *sync.WaitGroup) error 
 
 		// Asked with the slot already held, so the answer is as fresh as
 		// the claim it allows.
-		if !w.mayClaim(claiming) {
+		if !w.mayClaim(claiming, claimNew) {
 			<-w.slots
 			w.sleepBackoff(ctx, w.options.ClaimInterval)
 			continue
@@ -544,7 +544,7 @@ func (w *Worker) reclaim(ctx, claiming context.Context, wg *sync.WaitGroup) erro
 			return nil
 		}
 
-		for !w.mayClaim(claiming) {
+		for !w.mayClaim(claiming, claimResume) {
 			if w.isDraining() || ctx.Err() != nil {
 				<-w.slots
 				return nil

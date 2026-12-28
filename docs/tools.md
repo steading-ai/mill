@@ -605,7 +605,7 @@ pass  workflows  feature: store matches disk at 6415ee6fe810
 | `signing` | The commit signing key exists and some project's `allowed_signers` names it — a checkout's, or the project's repository directly when no checkout exists yet |
 | `forge` | The forge accepts the credential the mill holds — the credential store's `forge-token`, else `$MILL_FORGE_TOKEN` (§Forges) — through the adapter a run would deliver with. The line names where the credential came from. On GitHub it names the account the token authenticates as, and a token that has expired, or lacks one of the permissions §Forges lists, fails naming the credential and what it lacks. A `forge` setting that names no adapter fails here too |
 | `notify` | The configured notify command runs and accepts a probe notice |
-| `claim` | The configured claim command runs and answers `0` or `75` (§Configuration). The line says which, with the reason for `75`. A host with none configured passes and says so |
+| `claim` | The configured claim command runs and gives an answer mill can use (§Configuration). The line says claim or not now, with the reason. A host with none configured passes and says so |
 | `workspace` | Which workspace backend a run works in, and for `machine` whether the sandbox root is btrfs |
 | `isolation` | A session's own tools never see the production skift or mill socket: a throwaway workspace is attached and its environment checked for `SKIFT_SOCKET`/`MILL_SOCKET` naming a dead path, not the socket this host actually serves (docs/sandbox.md §Credentials). When skift is reached by address the probe still checks those two paths, and is marked `warn`: it does not check whether a session can reach the address |
 | `space` | For `machine`, free space on the sandbox volume against the eviction watermarks (`cache-high-watermark`, `cache-low-watermark`): pass above the low one, warn between, fail below the high one — eviction runs at every promotion and the host is short of space |
@@ -1266,17 +1266,49 @@ this table.
 **`claim_command` decides when the worker takes work.** A worker (`work`, or
 `serve --work`) with one set, or with `--claim-command`, runs it before every
 claim, including before it picks its own unfinished runs back up after a
-restart:
-
-| Exit | The worker |
-|---|---|
-| `0` | claims |
-| `75` | waits 30s and asks again; the first line of standard output is the reason |
-| anything else, or no answer within 30s | waits 30s and asks again, and logs the failure |
+restart.
 
 ```yaml
 claim_command: /etc/mill/may-claim
 ```
+
+The command reads one JSON object on standard input, which is then closed. It
+does not have to read it
+([input schema](schemas/claim-command-input.schema.json)):
+
+```json
+{"event": "claim", "projects": ["mill"], "labels": [], "running": 1}
+```
+
+| Field | Meaning |
+|---|---|
+| `event` | `claim` before claiming new work, `resume` before a restarted worker picks its own run back up |
+| `projects` | The projects the worker claims from. Empty is every project |
+| `labels` | The labels a node must hold to be claimed. Empty is any node |
+| `running` | How many runs this worker has in flight |
+
+It answers with its exit status, and may say more on standard output:
+
+| Exit | Standard output | The worker |
+|---|---|---|
+| `0` | empty, or text not starting with `{` | claims |
+| `0` | a JSON answer with `"decision": "claim"` | claims |
+| `0` | a JSON answer with `"decision": "wait"` | waits |
+| `0` | starts with `{` and is not a JSON answer: invalid, longer than 8 KiB, or a `decision` that is missing or unknown | waits, and logs why |
+| `75` | anything | waits; the reason is the JSON answer's `reason`, else the first line |
+| anything else, or no answer within 30s | anything | waits, and logs the failure with the first line of standard error |
+
+A worker that waits asks again after 30s. A JSON answer is the whole of
+standard output, so send anything else to standard error
+([output schema](schemas/claim-command-output.schema.json)):
+
+```json
+{"decision": "wait", "reason": "new work waits until 20:00"}
+```
+
+A reason is cut to its first line and 1 KiB, with control characters removed.
+
+Exit statuses are enough on their own:
 
 ```sh
 #!/bin/sh
@@ -1287,15 +1319,33 @@ if [ "${load%.*}" -ge 8 ]; then
 fi
 ```
 
+A JSON answer says why without a special status. This one holds new work
+during the day and lets a restarted worker finish its own:
+
+```sh
+#!/bin/sh
+event=$(jq -r .event) || exit 1
+hour=$(date +%H)
+if [ "$event" = claim ] && [ "$hour" -ge 8 ] && [ "$hour" -lt 20 ]; then
+  echo '{"decision": "wait", "reason": "new work waits until 20:00"}'
+fi
+```
+
+**Compatibility.** A later mill may add input fields and `event` values, so a
+script ignores what it does not know. Mill ignores answer fields it does not
+know. The meaning of an existing field, `decision` or exit status does not
+change.
+
 The command is split on spaces and run with no shell, in the worker's own
 environment. Redirect the output of anything it backgrounds
 (`>/dev/null 2>&1`), or the worker waits on that process until the 30s run
-out. `mill doctor` runs it once too, so it must be safe to run at any time. It
-sees no work order and picks nothing. A claim waits up to `--wait` (a
-minute) for work, so a node can be claimed that long after the command said
-yes. A run already in flight is not paused. Under `serve --work`,
-`mill status` shows `worker state: waiting-on-claim-command` and the reason; a
-standalone `mill work` prints the reason when it starts waiting.
+out. `mill doctor` runs it once too, with a `claim` event and empty filters,
+so it must be safe to run at any time. It sees no work order and picks
+nothing. A claim waits up to `--wait` (a minute) for work, so a node can be
+claimed that long after the command said yes. A run already in flight is not
+paused. Under `serve --work`, `mill status` shows
+`worker state: waiting-on-claim-command` and the reason; a standalone
+`mill work` prints the reason when it starts waiting.
 
 **skift is reached by a socket or by an address.** A skift on another host,
 over a tailnet, is reached at an `http` or `https` URL, set with
