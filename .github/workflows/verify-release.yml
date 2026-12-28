@@ -155,7 +155,7 @@ jobs:
     permissions:
       contents: read # read the release the rpm is downloaded from
     container:
-      image: registry.fedoraproject.org/fedora:46@sha256:09a3da37d10254e3c01a2baed95ca68922072aa14d2ba895f03e575494bac812
+      image: registry.fedoraproject.org/fedora:46@sha256:0a40ceb62a1ad110ea9e87ef7d242d4f08919f1087e053c703ed4f6561d8997c
     defaults:
       run:
         shell: bash
