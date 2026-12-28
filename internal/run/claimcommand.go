@@ -203,6 +203,11 @@ func claimAnswerFrom(status int32, stdout []byte, cut bool) claimAnswer {
 		return claimFailed(fmt.Errorf("exit 0 with an answer longer than %d bytes", claimAnswerLimit))
 	}
 	if !object {
+		// A log line ahead of the answer would otherwise turn "wait" into
+		// a claim.
+		if bytes.Contains(text, []byte("\n{")) {
+			return claimFailed(errors.New("exit 0 with text before the JSON answer"))
+		}
 		return claimAnswer{}
 	}
 	wait, reason, err := parseClaimOutput(text)

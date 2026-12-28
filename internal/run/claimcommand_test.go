@@ -137,6 +137,8 @@ exit 75`, `{"why": "quota"}`),
 
 			Expect(err).To(MatchError(HavePrefix("the claim command failed: " + want)))
 		},
+		Entry("text before the object", `echo checking
+echo '{"decision": "wait"}'`, "exit 0 with text before the JSON answer"),
 		Entry("invalid JSON", `echo '{"decision": '`, "exit 0: the answer is not valid JSON"),
 		Entry("text after the object", `echo '{"decision": "claim"}'
 echo done`, "exit 0: the answer is not valid JSON"),

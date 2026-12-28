@@ -1291,7 +1291,8 @@ It answers with its exit status, and may say more on standard output:
 
 | Exit | Standard output | The worker |
 |---|---|---|
-| `0` | empty, or text not starting with `{` | claims |
+| `0` | empty, or text with no line starting `{` | claims |
+| `0` | text, then a line starting `{` | waits, and logs why |
 | `0` | a JSON answer with `"decision": "claim"` | claims |
 | `0` | a JSON answer with `"decision": "wait"` | waits |
 | `0` | starts with `{` and is not a JSON answer: invalid, longer than 8 KiB, or a `decision` that is missing or unknown | waits, and logs why |
