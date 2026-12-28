@@ -29,7 +29,11 @@ type workOptions struct {
 	wait          time.Duration
 	sweepInterval time.Duration
 	grace         time.Duration
+	claimCommand  string
 }
+
+const claimCommandUsage = "command run before each claim: exit 0 claims, 75 waits with the reason on standard output, " +
+	"anything else waits and is logged; empty claims without asking"
 
 // newWorkCommand is the worker face: ClaimNext against skift, then drive
 // the claimed node's run.
@@ -52,6 +56,11 @@ a worker asking for work is the scheduling.
 --concurrency caps how many runs are in flight; one is the value this
 release is built around. The filters are the whole of the selection a worker
 makes: a node outside them is never claimed.
+
+--claim-command names a command to run before each claim, to say whether
+now is a good time. Exit 0 claims. Exit 75 waits, with the reason on the
+first line of standard output. Any other exit, or no answer within 30s,
+waits and is logged. It does not stop a run already in flight.
 
 SIGTERM asks the worker to drain: it claims nothing more, and every run in
 flight finishes its current attempt and stops at its next step boundary,
@@ -82,6 +91,7 @@ func bindWorkFlags(cmd *cobra.Command, opts *workOptions) {
 	f.DurationVar(&opts.wait, "wait", run.DefaultWait, "how long one claim blocks for work before asking again")
 	f.DurationVar(&opts.sweepInterval, "sweep-interval", run.DefaultSweepInterval, "how long the worker goes between sweeps of the ledger against skift, for runs whose node was closed underneath them")
 	f.DurationVar(&opts.grace, "grace", run.DefaultStopGrace, "how long a stopping worker gives its runs before a second signal kills them")
+	f.StringVar(&opts.claimCommand, "claim-command", "", claimCommandUsage)
 	opts.run.skiftAt.bind(f)
 	f.StringVar(&opts.run.workflow, "workflow", "", "workflow to select when a run has none (default: assess the node and let the assessment name one)")
 	f.StringVar(&opts.run.tier, "tier", "", "tier that workflow stands for, which gate policies compare against (default: quick-fix, or the assessed tier)")
@@ -181,6 +191,7 @@ func stringTargets(opts *workOptions) map[string]*string {
 		"workspace-dir": &opts.run.workspaceDir, "log-dir": &opts.run.logDir,
 		"workspace": &opts.run.workspace, "sandbox-root": &opts.run.sandboxRoot,
 		"env-mode": &opts.run.envMode, "notify-command": &opts.run.notifyCommand,
+		"claim-command":  &opts.claimCommand,
 		"gateway-listen": &opts.run.gateway.listen, "gateway-upstream": &opts.run.gateway.upstream,
 		"model-credential-file": &opts.run.gateway.credentialFile,
 	}
@@ -195,6 +206,7 @@ func stringValues(config Config) map[string]string {
 		"workspace-dir": config.WorkspaceDir, "log-dir": config.LogDir,
 		"workspace": config.Workspace, "sandbox-root": config.SandboxRoot,
 		"env-mode": config.EnvMode, "notify-command": config.NotifyCommand,
+		"claim-command":  config.ClaimCommand,
 		"gateway-listen": config.GatewayListen, "gateway-upstream": config.GatewayUpstream,
 		"model-credential-file": config.ModelCredentialFile,
 	}
@@ -308,6 +320,7 @@ func newWorker(cmd *cobra.Command, opts *workOptions, onActivity func(string)) (
 		Startup:       startup,
 		Labels:        opts.labels,
 		Concurrency:   opts.concurrency,
+		ClaimCommand:  run.ParseClaimCommand(opts.claimCommand),
 		Wait:          opts.wait,
 		SweepInterval: opts.sweepInterval,
 		Out:           cmd.OutOrStdout(),

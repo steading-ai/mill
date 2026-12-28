@@ -84,6 +84,9 @@ the reason on the event `history` shows. It does stay while the forge cannot
 say which (`docs/ledger.md` §Sweep), and on a host with no worker it stays
 until someone runs `mill sweep` (§sweep).
 
+A worker that `claim_command` (§Configuration) is holding shows as
+`worker state: waiting-on-claim-command`, with the command's reason under it.
+
 The header line names what the worker claims from: if a worker shares this
 process (`serve --work`), its own `--project` and `--label` filters; otherwise
 `project` in the configuration file (§Configuration), read for this line
@@ -602,6 +605,7 @@ pass  workflows  feature: store matches disk at 6415ee6fe810
 | `signing` | The commit signing key exists and some project's `allowed_signers` names it — a checkout's, or the project's repository directly when no checkout exists yet |
 | `forge` | The forge accepts the credential the mill holds — the credential store's `forge-token`, else `$MILL_FORGE_TOKEN` (§Forges) — through the adapter a run would deliver with. The line names where the credential came from. On GitHub it names the account the token authenticates as, and a token that has expired, or lacks one of the permissions §Forges lists, fails naming the credential and what it lacks. A `forge` setting that names no adapter fails here too |
 | `notify` | The configured notify command runs and accepts a probe notice |
+| `claim` | The configured claim command runs and answers `0` or `75` (§Configuration). The line says which, with the reason for `75`. A host with none configured passes and says so |
 | `workspace` | Which workspace backend a run works in, and for `machine` whether the sandbox root is btrfs |
 | `isolation` | A session's own tools never see the production skift or mill socket: a throwaway workspace is attached and its environment checked for `SKIFT_SOCKET`/`MILL_SOCKET` naming a dead path, not the socket this host actually serves (docs/sandbox.md §Credentials). When skift is reached by address the probe still checks those two paths, and is marked `warn`: it does not check whether a session can reach the address |
 | `space` | For `machine`, free space on the sandbox volume against the eviction watermarks (`cache-high-watermark`, `cache-low-watermark`): pass above the low one, warn between, fail below the high one — eviction runs at every promotion and the host is short of space |
@@ -631,13 +635,15 @@ The probes take the worker's own flags for what they check — `--skift-socket` 
 and `--project` for skift, `--sidecar` and `--env-mode` for the sidecar,
 `--workspace-dir`, `--identity` and `--name` for the signing key, `--project`
 and `--forge` for the forge — the repository is the skift project's
-`vcs_url`, the adapter is the file's `forge` or the host's — `--notify-command`, `--workspace` and `--sandbox-root`, and the
-gateway's — so a host is probed as its worker is configured, or as a flag
+`vcs_url`, the adapter is the file's `forge` or the host's —
+`--notify-command`, `--claim-command`, `--workspace` and `--sandbox-root`, and
+the gateway's — so a host is probed as its worker is configured, or as a flag
 says to try it. The deployment's configuration file (§Configuration) fills
 the flags the command line left alone for the settings a deployment keeps
 there and nowhere else: `sidecar`, `env_mode` and `workspace-dir`, so a
 packaged host's installed sidecar and state directory are what is probed;
-`workspace` and `sandbox-root`; `notify_command`; and the gateway's. The
+`workspace` and `sandbox-root`; `notify_command` and `claim_command`; and the
+gateway's. The
 sockets resolve as they do for every face — `--socket` and
 `--skift-socket` (or `--skift-address`), then `$MILL_SOCKET` and `$SKIFT_SOCKET`
 (or `$SKIFT_ADDRESS`), then the file's `socket` and `skift-socket` (or
@@ -1148,7 +1154,7 @@ else `~/.config/mill/config.yaml`, else — when the account has none and the
 package installed one — `/etc/mill/config.yaml`, or whatever `--config`
 names. Its keys are
 the long flag names, with the exceptions the table spells — `env_mode`,
-`notify_command`, `nested_repos`, `skift_checkout` and
+`notify_command`, `claim_command`, `nested_repos`, `skift_checkout` and
 `model_credential_minted` are written the way the deployment that sets them
 writes them. A flag always wins: the file is consulted only for a flag the
 command line left alone. A file that is not there is not an error; a file
@@ -1240,6 +1246,7 @@ flag added or removed without this table changing is a failing spec.
 | `log-dir` | | yes | yes |
 | `env_mode` | | yes | yes |
 | `notify_command` | | yes | yes |
+| `claim_command` | | yes | yes |
 | `gateway` | | yes | yes |
 | `gateway-listen` | | yes | yes |
 | `gateway-upstream` | | yes | yes |
@@ -1255,6 +1262,40 @@ turned on by `--work` and only by it. `model_credential_minted` is read by
 read the file for their own keys — `doctor`, `cache` and `image` for the
 sandbox and cache settings, `mcp` for the credential's age — and are outside
 this table.
+
+**`claim_command` decides when the worker takes work.** A worker (`work`, or
+`serve --work`) with one set, or with `--claim-command`, runs it before every
+claim, including before it picks its own unfinished runs back up after a
+restart:
+
+| Exit | The worker |
+|---|---|
+| `0` | claims |
+| `75` | waits 30s and asks again; the first line of standard output is the reason |
+| anything else, or no answer within 30s | waits 30s and asks again, and logs the failure |
+
+```yaml
+claim_command: /etc/mill/may-claim
+```
+
+```sh
+#!/bin/sh
+load=$(cut -d' ' -f1 /proc/loadavg)
+if [ "${load%.*}" -ge 8 ]; then
+  echo "load is $load"
+  exit 75
+fi
+```
+
+The command is split on spaces and run with no shell, in the worker's own
+environment. Redirect the output of anything it backgrounds
+(`>/dev/null 2>&1`), or the worker waits on that process until the 30s run
+out. `mill doctor` runs it once too, so it must be safe to run at any time. It
+sees no work order and picks nothing. A claim waits up to `--wait` (a
+minute) for work, so a node can be claimed that long after the command said
+yes. A run already in flight is not paused. Under `serve --work`,
+`mill status` shows `worker state: waiting-on-claim-command` and the reason; a
+standalone `mill work` prints the reason when it starts waiting.
 
 **skift is reached by a socket or by an address.** A skift on another host,
 over a tailnet, is reached at an `http` or `https` URL, set with

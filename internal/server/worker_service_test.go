@@ -100,6 +100,23 @@ var _ = Describe("WorkerService", Label("unit"), func() {
 		Expect(res.Msg.GetUpstreamOutage()).To(BeNil())
 	})
 
+	DescribeTable("reports the claim command's reason only while the worker waits on it",
+		func(ctx SpecContext, state millv1.WorkerState, want string) {
+			ts := httptest.NewServer(workerMux(server.NewWorkerService(server.WorkerServiceConfig{
+				State:     func() millv1.WorkerState { return state },
+				ClaimHold: func() string { return "someone is using the machine" },
+			})))
+			DeferCleanup(ts.Close)
+			client := millv1connect.NewWorkerServiceClient(ts.Client(), ts.URL)
+
+			res, err := client.Probe(ctx, connect.NewRequest(&millv1.ProbeRequest{}))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res.Msg.GetClaimHoldReason()).To(Equal(want))
+		},
+		Entry("waiting", millv1.WorkerState_WORKER_STATE_WAITING_ON_CLAIM_COMMAND, "someone is using the machine"),
+		Entry("claiming", millv1.WorkerState_WORKER_STATE_CLAIMING, ""),
+	)
+
 	It("Drain calls the worker's own Drain function exactly once", func(ctx SpecContext) {
 		calls := 0
 		ts := httptest.NewServer(workerMux(server.NewWorkerService(server.WorkerServiceConfig{

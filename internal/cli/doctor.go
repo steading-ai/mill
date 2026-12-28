@@ -44,7 +44,7 @@ import (
 // spec holds both to this list.
 var ProbeNames = []string{
 	"socket", "schema", "skift", "sidecar", "signing",
-	"forge", "notify", "workspace", "isolation", "space", "activity", "gateway", "mcp", "workflows",
+	"forge", "notify", "claim", "workspace", "isolation", "space", "activity", "gateway", "mcp", "workflows",
 }
 
 // probe is one check and what it found.
@@ -84,6 +84,7 @@ type doctorOptions struct {
 	forge         string
 	config        string
 	notifyCommand string
+	claimCommand  string
 	workflowsRoot string
 	gateway       gatewayOptions
 	// credentialMinted is the configuration file's model_credential_minted,
@@ -123,6 +124,7 @@ func newDoctorCommand() *cobra.Command {
             is: a token that has expired, or lacks a permission the
             repository needs, fails here naming the credential
   notify    the configured notify command runs and accepts a probe notice
+  claim     the configured claim command runs and answers 0 or 75
   workspace the workspace kind in effect and, for machine, whether the
             sandbox root is btrfs
   isolation a session's own tools see dead paths for SKIFT_SOCKET and
@@ -163,8 +165,9 @@ failed; a warning does not fail it.`,
 	f.StringVar(&opts.identity, "identity", "", "address the mill commits under (default: mill@<host>)")
 	f.StringVar(&opts.name, "name", defaultForgeUser, "name on the mill's commits")
 	f.StringVar(&opts.forge, "forge", "", forgeUsage)
-	f.StringVar(&opts.config, "config", defaultConfigPath(), "path of the configuration file the notify command, the workspace kind and directory, the sidecar, the environment mode and the forge are read from when no flag names them")
+	f.StringVar(&opts.config, "config", defaultConfigPath(), "path of the configuration file the notify and claim commands, the workspace kind and directory, the sidecar, the environment mode and the forge are read from when no flag names them")
 	f.StringVar(&opts.notifyCommand, "notify-command", "", notifyCommandUsage)
+	f.StringVar(&opts.claimCommand, "claim-command", "", claimCommandUsage)
 	f.StringVar(&opts.workflowsRoot, "workflows-root", "", "directory of workflow subdirectories to check against the store (default: none, meaning nothing is checked)")
 	f.StringVar(&opts.logDir, "log-dir", defaultLogDir(), "directory step logs are written under, one file per attempt")
 	bindGatewayFlags(cmd, &opts.gateway)
@@ -193,6 +196,9 @@ func runDoctor(cmd *cobra.Command, opts doctorOptions) error {
 	}
 	if opts.notifyCommand == "" && unset(cmd, "notify-command") {
 		opts.notifyCommand = config.NotifyCommand
+	}
+	if opts.claimCommand == "" && unset(cmd, "claim-command") {
+		opts.claimCommand = config.ClaimCommand
 	}
 	if config.Workspace != "" && unset(cmd, "workspace") {
 		opts.workspace = config.Workspace
@@ -276,6 +282,7 @@ func runProbes(ctx context.Context, opts doctorOptions) []probe {
 		probeSigning(ctx, opts, worker, workerErr),
 		probeForge(ctx, opts, worker, workerErr),
 		probeNotify(ctx, opts),
+		probeClaim(ctx, opts),
 		probeWorkspace(ctx, opts, driver.NewSystemd(workspace.Spawner{}, driver.Commands{})),
 		probeIsolation(ctx, opts),
 		probeSpace(opts, driver.NewSystemd(workspace.Spawner{}, driver.Commands{})),
@@ -646,6 +653,24 @@ func probeNotify(ctx context.Context, opts doctorOptions) probe {
 		return fail("notify", "%s refused the probe notice: %s", opts.notifyCommand, result)
 	}
 	return pass("notify", "%s accepts a probe notice", opts.notifyCommand)
+}
+
+// probeClaim runs the configured claim command once. "Not now" is an answer
+// and passes; a command that answers neither 0 nor 75 is one that keeps a
+// worker from ever claiming.
+func probeClaim(ctx context.Context, opts doctorOptions) probe {
+	command := run.ParseClaimCommand(opts.claimCommand)
+	if command == nil {
+		return pass("claim", "no claim command is configured; a worker claims without asking")
+	}
+	holding, err := command.Probe(ctx)
+	switch {
+	case err != nil:
+		return fail("claim", "%s: %v", opts.claimCommand, err)
+	case holding != "":
+		return pass("claim", "%s says not now: %s", opts.claimCommand, holding)
+	}
+	return pass("claim", "%s says to claim", opts.claimCommand)
 }
 
 // probeWorkspace says which workspace backend a run on this host works in,

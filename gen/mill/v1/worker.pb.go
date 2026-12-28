@@ -48,6 +48,9 @@ const (
 	// model's upstream refusing every request and has stopped claiming until
 	// a probe shows it answering again.
 	WorkerState_WORKER_STATE_WAITING_ON_UPSTREAM WorkerState = 4
+	// WORKER_STATE_WAITING_ON_CLAIM_COMMAND means the worker's claim command
+	// said not to claim, and the worker is waiting to ask it again.
+	WorkerState_WORKER_STATE_WAITING_ON_CLAIM_COMMAND WorkerState = 5
 )
 
 // Enum value maps for WorkerState.
@@ -58,13 +61,15 @@ var (
 		2: "WORKER_STATE_DRAINING",
 		3: "WORKER_STATE_IDLE",
 		4: "WORKER_STATE_WAITING_ON_UPSTREAM",
+		5: "WORKER_STATE_WAITING_ON_CLAIM_COMMAND",
 	}
 	WorkerState_value = map[string]int32{
-		"WORKER_STATE_UNSPECIFIED":         0,
-		"WORKER_STATE_CLAIMING":            1,
-		"WORKER_STATE_DRAINING":            2,
-		"WORKER_STATE_IDLE":                3,
-		"WORKER_STATE_WAITING_ON_UPSTREAM": 4,
+		"WORKER_STATE_UNSPECIFIED":              0,
+		"WORKER_STATE_CLAIMING":                 1,
+		"WORKER_STATE_DRAINING":                 2,
+		"WORKER_STATE_IDLE":                     3,
+		"WORKER_STATE_WAITING_ON_UPSTREAM":      4,
+		"WORKER_STATE_WAITING_ON_CLAIM_COMMAND": 5,
 	}
 )
 
@@ -147,13 +152,16 @@ type ProbeResponse struct {
 	// The worker's own claim/drain state.
 	State WorkerState `protobuf:"varint,4,opt,name=state,proto3,enum=mill.v1.WorkerState" json:"state,omitempty"`
 	// The runs this worker is driving right now. Non-empty only while state is
-	// draining or claiming; empty once idle.
+	// draining, claiming or waiting; empty once idle.
 	InFlight []*InFlightRun `protobuf:"bytes,5,rep,name=in_flight,json=inFlight,proto3" json:"in_flight,omitempty"`
 	// The upstream outage the worker is waiting out, present only while state
 	// is WORKER_STATE_WAITING_ON_UPSTREAM.
 	UpstreamOutage *UpstreamOutage `protobuf:"bytes,6,opt,name=upstream_outage,json=upstreamOutage,proto3" json:"upstream_outage,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Why the worker's claim command is keeping it from claiming, present
+	// only while state is WORKER_STATE_WAITING_ON_CLAIM_COMMAND.
+	ClaimHoldReason string `protobuf:"bytes,7,opt,name=claim_hold_reason,json=claimHoldReason,proto3" json:"claim_hold_reason,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ProbeResponse) Reset() {
@@ -226,6 +234,13 @@ func (x *ProbeResponse) GetUpstreamOutage() *UpstreamOutage {
 		return x.UpstreamOutage
 	}
 	return nil
+}
+
+func (x *ProbeResponse) GetClaimHoldReason() string {
+	if x != nil {
+		return x.ClaimHoldReason
+	}
+	return ""
 }
 
 // UpstreamOutage is the upstream refusal a worker is waiting out.
@@ -709,14 +724,15 @@ var File_mill_v1_worker_proto protoreflect.FileDescriptor
 const file_mill_v1_worker_proto_rawDesc = "" +
 	"\n" +
 	"\x14mill/v1/worker.proto\x12\amill.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x0e\n" +
-	"\fProbeRequest\"\xbc\x02\n" +
+	"\fProbeRequest\"\xe8\x02\n" +
 	"\rProbeResponse\x12.\n" +
 	"\asidecar\x18\x01 \x01(\v2\x14.mill.v1.ProbeResultR\asidecar\x12.\n" +
 	"\asigning\x18\x02 \x01(\v2\x14.mill.v1.ProbeResultR\asigning\x12*\n" +
 	"\x05forge\x18\x03 \x01(\v2\x14.mill.v1.ProbeResultR\x05forge\x12*\n" +
 	"\x05state\x18\x04 \x01(\x0e2\x14.mill.v1.WorkerStateR\x05state\x121\n" +
 	"\tin_flight\x18\x05 \x03(\v2\x14.mill.v1.InFlightRunR\binFlight\x12@\n" +
-	"\x0fupstream_outage\x18\x06 \x01(\v2\x17.mill.v1.UpstreamOutageR\x0eupstreamOutage\"y\n" +
+	"\x0fupstream_outage\x18\x06 \x01(\v2\x17.mill.v1.UpstreamOutageR\x0eupstreamOutage\x12*\n" +
+	"\x11claim_hold_reason\x18\a \x01(\tR\x0fclaimHoldReason\"y\n" +
 	"\x0eUpstreamOutage\x120\n" +
 	"\x05since\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x05since\x125\n" +
 	"\breset_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\aresetAt\"\x9f\x01\n" +
@@ -741,13 +757,14 @@ const file_mill_v1_worker_proto_rawDesc = "" +
 	"\x06branch\x18\x02 \x01(\tR\x06branch\x12\x18\n" +
 	"\acomment\x18\x03 \x01(\tR\acomment\"@\n" +
 	"\x14RetireBranchResponse\x12(\n" +
-	"\x10pull_request_url\x18\x01 \x01(\tR\x0epullRequestUrl*\x9e\x01\n" +
+	"\x10pull_request_url\x18\x01 \x01(\tR\x0epullRequestUrl*\xc9\x01\n" +
 	"\vWorkerState\x12\x1c\n" +
 	"\x18WORKER_STATE_UNSPECIFIED\x10\x00\x12\x19\n" +
 	"\x15WORKER_STATE_CLAIMING\x10\x01\x12\x19\n" +
 	"\x15WORKER_STATE_DRAINING\x10\x02\x12\x15\n" +
 	"\x11WORKER_STATE_IDLE\x10\x03\x12$\n" +
-	" WORKER_STATE_WAITING_ON_UPSTREAM\x10\x042\x87\x02\n" +
+	" WORKER_STATE_WAITING_ON_UPSTREAM\x10\x04\x12)\n" +
+	"%WORKER_STATE_WAITING_ON_CLAIM_COMMAND\x10\x052\x87\x02\n" +
 	"\rWorkerService\x126\n" +
 	"\x05Probe\x12\x15.mill.v1.ProbeRequest\x1a\x16.mill.v1.ProbeResponse\x129\n" +
 	"\x06Claims\x12\x16.mill.v1.ClaimsRequest\x1a\x17.mill.v1.ClaimsResponse\x126\n" +

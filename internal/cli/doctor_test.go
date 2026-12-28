@@ -251,6 +251,36 @@ var _ = Describe("mill doctor", Label(testsupport.DBLabel), func() {
 		})
 	})
 
+	Describe("the claim probe", func() {
+		doctorWith := func(ctx context.Context, body string) string {
+			GinkgoHelper()
+			command := ""
+			if body != "" {
+				command = filepath.Join(GinkgoT().TempDir(), "may-claim")
+				Expect(os.WriteFile(command, []byte("#!/bin/sh\n"+body), 0o700)).To(Succeed()) //nolint:gosec // a spec's own scratch script
+			}
+			config := filepath.Join(GinkgoT().TempDir(), "config.yaml")
+			Expect(os.WriteFile(config, []byte("claim_command: \""+command+"\"\n"), 0o600)).To(Succeed())
+			m := serving(ctx)
+			out, _ := runCLI(ctx, m.socket, "doctor", "--project", "", "--config", config)
+			return out
+		}
+
+		DescribeTable("reads the file's claim_command and runs it once",
+			func(ctx SpecContext, body, wantVerdict, wantReason string) {
+				out := doctorWith(ctx, body)
+
+				verdict, reason := probe(out, "claim")
+				Expect(verdict).To(Equal(wantVerdict), out)
+				Expect(reason).To(ContainSubstring(wantReason))
+			},
+			Entry("go", "exit 0", "pass", "says to claim"),
+			Entry("not now", "echo busy; exit 75", "pass", "says not now: busy"),
+			Entry("broken", "echo 'no config file' >&2; exit 3", "fail", "exit 3: no config file"),
+			Entry("none configured", "", "pass", "no claim command is configured"),
+		)
+	})
+
 	It("reports the workspace kind in effect: local by default, machine when configured, with its sandbox root", func() {
 		m := serving(ctx)
 

@@ -257,6 +257,9 @@ func printWorkerState(cmd *cobra.Command, socket string) error {
 	case millv1.WorkerState_WORKER_STATE_WAITING_ON_UPSTREAM:
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", upstreamOutageLine(probe.GetUpstreamOutage()))
 		return nil
+	case millv1.WorkerState_WORKER_STATE_WAITING_ON_CLAIM_COMMAND:
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", probe.GetClaimHoldReason())
+		return nil
 	case millv1.WorkerState_WORKER_STATE_DRAINING:
 		// falls through to the in-flight table below.
 	default:

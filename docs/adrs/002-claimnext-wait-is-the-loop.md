@@ -26,13 +26,14 @@ A worker has to learn that a node became ready. Skift publishes an event stream,
 
 Chosen option: **`ClaimNext --wait`**, recorded in [Architecture §One binary, two faces](../architecture.md#one-binary-two-faces): *"There is no scheduler and no event consumer: readiness is skift's, and a worker asking for work **is** the scheduling."*
 
-A worker's only configuration is which projects and labels it claims for ([PRD §6.1](../prd.md#61-claiming), R-2). It blocks on `ClaimNext --wait`, drives the run, and asks again. Adding a worker adds capacity; there is nothing to rebalance, because the next free worker is by construction the one that gets the next ready node.
+The only configuration that picks a worker's work is which projects and labels it claims for ([PRD §6.1](../prd.md#61-claiming), R-2). It blocks on `ClaimNext --wait`, drives the run, and asks again. Adding a worker adds capacity; there is nothing to rebalance, because the next free worker is by construction the one that gets the next ready node.
 
 ### Consequences
 
 - **Good**: No dispatch state anywhere. Two workers on two hosts need no coordination beyond skift's lease.
 - **Good**: A crashed worker needs no detection: its lease expires and the node returns to the ready set for whoever asks next ([Architecture §Failure and stop](../architecture.md#failure-and-stop)).
 - **Bad**: Mill cannot express cross-project ordering — priority interleaving, budget, capacity. If that is ever wanted it needs skift's hold and focus mechanisms, not a mill scheduler.
+- **Neutral**: An operator's `claim_command` can stop a worker from asking, for a busy host or a spent usage budget. It is told nothing about the ready set, so it can neither see nor order the work.
 - **Neutral**: A blocked long-poll is a held connection per worker. At one operator's scale this is uninteresting; at a larger one the wait would want a backoff policy the design does not name.
 
 ## Rejected Options

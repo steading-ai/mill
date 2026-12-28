@@ -105,6 +105,12 @@ type WorkerOptions struct {
 	// Labels is the label filter every claim carries. A node must hold all
 	// of them. Empty claims any node of the project.
 	Labels []string
+	// ClaimCommand, when set, is asked before every claim whether to make
+	// it. Nil claims without asking.
+	ClaimCommand *ClaimCommand
+	// ClaimInterval is how long the worker waits after the claim command
+	// says no. Zero takes [DefaultClaimInterval].
+	ClaimInterval time.Duration
 	// Concurrency caps the runs in flight. Zero takes
 	// [DefaultConcurrency].
 	Concurrency int
@@ -159,6 +165,10 @@ type Worker struct {
 	// recorded so State and Outage report the same fact [waitOutUpstream]
 	// is looping on, not a value only its own stack frame holds (mill#63).
 	outage *gateway.UpstreamRefusal
+	// claimMu guards claimHold.
+	claimMu sync.Mutex
+	// claimHold is the claim command's last answer.
+	claimHold claimAnswer
 }
 
 // RunningNode is what Probe reports of one node this worker is driving.
@@ -193,6 +203,9 @@ func NewWorker(options WorkerOptions) (*Worker, error) {
 	if options.Wait <= 0 {
 		options.Wait = DefaultWait
 	}
+	if options.ClaimInterval <= 0 {
+		options.ClaimInterval = DefaultClaimInterval
+	}
 	if options.SweepInterval <= 0 {
 		options.SweepInterval = DefaultSweepInterval
 	}
@@ -226,12 +239,27 @@ func (w *Worker) Run(ctx context.Context) error {
 	if err := w.start(ctx); err != nil {
 		return err
 	}
+	// A claim is a blocking request that may have most of a minute left to
+	// run, and a worker asked to stop must not spend it waiting for work it
+	// would refuse. The claim, and the claim command before it, therefore
+	// run under a context of their own, which a stop ends; the runs already
+	// in flight are untouched by it.
+	claiming, endClaims := context.WithCancel(ctx)
+	defer endClaims()
+	go func() {
+		select {
+		case <-w.draining:
+			endClaims()
+		case <-claiming.Done():
+		}
+	}()
+
 	var wg sync.WaitGroup
-	if err := w.reclaim(ctx, &wg); err != nil {
+	if err := w.reclaim(ctx, claiming, &wg); err != nil {
 		wg.Wait()
 		return err
 	}
-	err := w.claim(ctx, &wg)
+	err := w.claim(ctx, claiming, &wg)
 	wg.Wait()
 	if err == nil && w.killed.Load() {
 		return ErrKilled
@@ -339,22 +367,25 @@ func (w *Worker) backoffCleared(nodeID string) {
 	delete(w.backoff, nodeID)
 }
 
-// claim is the loop itself: a slot, a claim, a run, repeat.
-func (w *Worker) claim(ctx context.Context, wg *sync.WaitGroup) error {
-	// A claim is a blocking request that may have most of a minute left to
-	// run, and a worker asked to stop must not spend it waiting for work it
-	// would refuse. The claim therefore runs under a context of its own,
-	// which a stop ends; the runs already in flight are untouched by it.
-	claiming, endClaims := context.WithCancel(ctx)
-	defer endClaims()
-	go func() {
-		select {
-		case <-w.draining:
-			endClaims()
-		case <-claiming.Done():
-		}
-	}()
+// sweepIfDue makes the sweep on the claim loop's own cadence rather than a
+// timer of its own: a busy worker passes here between runs, an idle one
+// every Wait, one the claim command holds every ClaimInterval, and each
+// sweeps once the interval has elapsed. It runs under the kill context, not
+// the claim's, so a graceful stop does not cut a pass off mid-write. A pass
+// that fails is a warning here and a retry at the next interval, because a
+// run stranded a little longer costs nothing and a worker that stopped
+// claiming over it would.
+func (w *Worker) sweepIfDue(ctx context.Context) {
+	if !sweepDue(w.lastSweep, w.options.SweepInterval, time.Now()) {
+		return
+	}
+	if err := w.sweep(ctx); err != nil {
+		w.options.Log.Warn("sweeping the ledger against skift", "error", err)
+	}
+}
 
+// claim is the loop itself: a slot, a claim, a run, repeat.
+func (w *Worker) claim(ctx, claiming context.Context, wg *sync.WaitGroup) error {
 	for {
 		// Checked before the select below rather than only in it: once
 		// draining is closed both of its cases are ready, and a select
@@ -378,19 +409,7 @@ func (w *Worker) claim(ctx context.Context, wg *sync.WaitGroup) error {
 			}
 		}
 
-		// The sweep rides the loop's own cadence rather than a timer of
-		// its own: a busy worker passes here between runs, an idle one
-		// every Wait, and either sweeps once the interval has elapsed. It
-		// runs under the kill context, not the claim's, so a graceful stop
-		// does not cut a pass off mid-write. A pass that fails is a warning
-		// here and a retry at the next interval, because a run stranded a
-		// little longer costs nothing and a worker that stopped claiming
-		// over it would.
-		if sweepDue(w.lastSweep, w.options.SweepInterval, time.Now()) {
-			if err := w.sweep(ctx); err != nil {
-				w.options.Log.Warn("sweeping the ledger against skift", "error", err)
-			}
-		}
+		w.sweepIfDue(ctx)
 
 		// The slot comes before the claim on purpose. A lease taken with
 		// nowhere to run it is a node held out of everybody else's ready
@@ -401,6 +420,14 @@ func (w *Worker) claim(ctx context.Context, wg *sync.WaitGroup) error {
 			return nil
 		case <-ctx.Done():
 			return nil
+		}
+
+		// Asked with the slot already held, so the answer is as fresh as
+		// the claim it allows.
+		if !w.mayClaim(claiming) {
+			<-w.slots
+			w.sleepBackoff(ctx, w.options.ClaimInterval)
+			continue
 		}
 
 		runner := w.options.Runner
@@ -492,9 +519,13 @@ func (w *Worker) releaseIfDraining(ctx context.Context, runner *Runner, claimed 
 // by w.options.Labels: a run this worker was already driving already passed
 // that filter when it was first claimed.
 //
+// The claim command is asked before each candidate too. A "no" is waited out
+// rather than skipped, so a restart at a bad time does not send the worker
+// to new work ahead of its own.
+//
 // Only a ledger that cannot be listed stops the worker; a single candidate
 // that cannot be claimed does not.
-func (w *Worker) reclaim(ctx context.Context, wg *sync.WaitGroup) error {
+func (w *Worker) reclaim(ctx, claiming context.Context, wg *sync.WaitGroup) error {
 	runner := w.options.Runner
 	candidates, err := runner.Resumable(ctx)
 	if err != nil {
@@ -511,6 +542,15 @@ func (w *Worker) reclaim(ctx context.Context, wg *sync.WaitGroup) error {
 		case w.slots <- struct{}{}:
 		default:
 			return nil
+		}
+
+		for !w.mayClaim(claiming) {
+			if w.isDraining() || ctx.Err() != nil {
+				<-w.slots
+				return nil
+			}
+			w.sweepIfDue(ctx)
+			w.sleepBackoff(ctx, w.options.ClaimInterval)
 		}
 
 		claimed, err := runner.options.Skift.Scoped(projectOf(c.NodeRef)).Claim(ctx, c.NodeRef)
@@ -530,8 +570,9 @@ func (w *Worker) reclaim(ctx context.Context, wg *sync.WaitGroup) error {
 	return nil
 }
 
-// sleepBackoff waits out one slice of a node's backoff window, cut short by
-// a drain or a kill so neither has to wait for it.
+// sleepBackoff waits out d, a slice of a node's backoff window or the pause
+// after an outage probe or a refused claim, cut short by a drain or a kill so
+// neither has to wait for it.
 func (w *Worker) sleepBackoff(ctx context.Context, d time.Duration) {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -639,11 +680,15 @@ func (w *Worker) isDraining() bool {
 // State reports what Probe tells a remote caller of this worker: draining
 // once asked to stop, idle once draining with nothing left in flight,
 // waiting on upstream once claiming has stopped for an outage the gateway
-// itself observed (mill#63), and claiming otherwise.
+// itself observed (mill#63), waiting on the claim command once that has
+// said no, and claiming otherwise.
 func (w *Worker) State() millv1.WorkerState {
 	if !w.isDraining() {
 		if w.Outage() != nil {
 			return millv1.WorkerState_WORKER_STATE_WAITING_ON_UPSTREAM
+		}
+		if w.ClaimHold() != "" {
+			return millv1.WorkerState_WORKER_STATE_WAITING_ON_CLAIM_COMMAND
 		}
 		return millv1.WorkerState_WORKER_STATE_CLAIMING
 	}
