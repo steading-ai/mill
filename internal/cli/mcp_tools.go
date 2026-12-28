@@ -693,6 +693,7 @@ func (s *mcpServer) doctorOptions() doctorOptions {
 		name:          defaultForgeUser,
 		forge:         config.Forge,
 		notifyCommand: config.NotifyCommand,
+		claimCommand:  config.ClaimCommand,
 		gateway: gatewayOptions{
 			enabled:        config.Gateway,
 			listen:         orDefault(config.GatewayListen, gateway.DefaultListen),

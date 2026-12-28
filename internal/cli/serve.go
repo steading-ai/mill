@@ -206,6 +206,7 @@ func runServe(cmd *cobra.Command, opts serveOptions) error {
 			State:             worker.State,
 			InFlight:          worker.InFlight,
 			Outage:            worker.Outage,
+			ClaimHold:         worker.ClaimHold,
 			Store:             svc,
 			RetireBranch:      retireBranchResolver(&opts.worker),
 		})

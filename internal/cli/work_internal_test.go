@@ -159,6 +159,7 @@ workflow: feature
 skift-socket: /run/skift/other.sock
 env_mode: strict
 notify_command: /usr/local/bin/thicket-send.sh
+claim_command: /etc/mill/may-claim
 workspace: machine
 sandbox-root: /srv/mill
 gateway: true
@@ -197,6 +198,7 @@ model_credential_minted: 2026-09-01
 		// The notify command is the deployment's, spelled the way env_mode
 		// is: a filed gate reaches a person through it.
 		Expect(opts.run.notifyCommand).To(Equal("/usr/local/bin/thicket-send.sh"))
+		Expect(opts.claimCommand).To(Equal("/etc/mill/may-claim"))
 		// The workspace kind is the deployment's too: moving a worker from
 		// local to machine is this line (docs/sandbox.md §Self-hosting).
 		Expect(opts.run.workspace).To(Equal("machine"))

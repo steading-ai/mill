@@ -139,7 +139,10 @@ type Config struct {
 	// NotifyCommand is spelled the way env_mode is, for the same reason: a
 	// deployment sets it, and a deployment spells it with an underscore.
 	NotifyCommand string `yaml:"notify_command"`
-	Work          bool   `yaml:"work"`
+	// ClaimCommand is run before each claim and says whether to make it
+	// (docs/tools.md §Configuration).
+	ClaimCommand string `yaml:"claim_command"`
+	Work         bool   `yaml:"work"`
 	// The credential gateway (docs/sandbox.md §Credentials). Gateway turns
 	// it on; the rest name where it listens, what it forwards to, and the
 	// file holding the credential it presents upstream.
@@ -410,6 +413,7 @@ var configKeys = []configKey{
 	{"log-dir", "log-dir"},
 	{"env_mode", "env-mode"},
 	{"notify_command", "notify-command"},
+	{"claim_command", "claim-command"},
 	{"gateway", "gateway"},
 	{"gateway-listen", "gateway-listen"},
 	{"gateway-upstream", "gateway-upstream"},

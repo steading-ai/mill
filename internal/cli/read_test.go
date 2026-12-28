@@ -166,26 +166,28 @@ var _ = Describe("The read tools", Label(testsupport.DBLabel), func() {
 			Expect(lines(out)[0]).To(Equal("worker claims from: mill"))
 		})
 
-		It("when a worker shares this process, its own claim is what's printed, not a client's local --config", func(ctx SpecContext) {
+		// servingWithWorker runs `serve --work` with the given flags added,
+		// and returns its socket once it is listening.
+		servingWithWorker := func(ctx context.Context, args ...string) (socket string) {
+			GinkgoHelper()
 			g := skiftNodeWith(ctx, "https://forge.test/mill/mill.git")
 			databaseURL := pg.Database(ctx).Config().ConnString()
-			socket := filepath.Join(GinkgoT().TempDir(), "mill.sock")
+			socket = filepath.Join(GinkgoT().TempDir(), "mill.sock")
 			workerConfig := filepath.Join(GinkgoT().TempDir(), "empty.yaml")
 			Expect(os.WriteFile(workerConfig, []byte("{}\n"), 0o600)).To(Succeed())
 
 			var stdout, stderr bytes.Buffer
 			root := cli.NewRootCommand(&stdout, &stderr)
-			root.SetArgs([]string{
+			root.SetArgs(append([]string{
 				"serve", "--work",
 				"--socket", socket,
 				"--database-url", databaseURL,
 				"--config", workerConfig,
 				"--project", skiftProject,
-				"--label", "worker-only-label",
 				"--skift-socket", g.service.Socket,
 				"--workspace-dir", filepath.Join(GinkgoT().TempDir(), "workspaces"),
 				"--log-dir", filepath.Join(GinkgoT().TempDir(), "logs"),
-			})
+			}, args...))
 
 			serveCtx, stop := context.WithCancel(ctx)
 			served := make(chan error, 1)
@@ -201,6 +203,11 @@ var _ = Describe("The read tools", Label(testsupport.DBLabel), func() {
 				_, err := os.Stat(socket)
 				return err
 			}, time.Minute, 50*time.Millisecond).Should(Succeed(), stderr.String())
+			return socket
+		}
+
+		It("when a worker shares this process, its own claim is what's printed, not a client's local --config", func(ctx SpecContext) {
+			socket := servingWithWorker(ctx, "--label", "worker-only-label")
 
 			// A client dials the same socket with a --config naming a
 			// project the worker never heard of: what it reads back has to
@@ -215,6 +222,15 @@ var _ = Describe("The read tools", Label(testsupport.DBLabel), func() {
 				return err
 			}, time.Minute, 100*time.Millisecond).Should(Succeed(), out)
 			Expect(lines(out)[0]).To(Equal("worker claims from: " + skiftProject + ", label worker-only-label"))
+		})
+
+		It("prints why a worker sharing this process is held by its --claim-command", func(ctx SpecContext) {
+			socket := servingWithWorker(ctx, "--claim-command", "false")
+
+			Eventually(func() (string, error) {
+				return runCLI(ctx, socket, "status")
+			}, time.Minute, 100*time.Millisecond).Should(ContainSubstring(
+				"worker state: waiting-on-claim-command\n  the claim command failed: exit 1\n"))
 		})
 
 		It("prints only the claims header when no worker answers this socket", func() {
@@ -236,6 +252,20 @@ var _ = Describe("The read tools", Label(testsupport.DBLabel), func() {
 
 			Expect(out).To(ContainSubstring("worker state: claiming"))
 			Expect(out).NotTo(ContainSubstring("IN STEP"))
+		})
+
+		It("prints the claim command's reason while the worker waits on it", func() {
+			m := serving(ctx)
+			w := workerSocket(ctx, m, server.WorkerServiceConfig{
+				State: func() millv1.WorkerState {
+					return millv1.WorkerState_WORKER_STATE_WAITING_ON_CLAIM_COMMAND
+				},
+				ClaimHold: func() string { return "someone is using the machine" },
+			})
+
+			out := w.run(ctx, "status")
+
+			Expect(out).To(ContainSubstring("worker state: waiting-on-claim-command\n  someone is using the machine\n"))
 		})
 
 		It("prints a RUN/NODE/STEP/IN STEP table for every run in flight while draining", func() {

@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "claim_command input",
+  "description": "What mill writes to the claim command's standard input (docs/tools.md). A later mill may add properties and event values; a script ignores what it does not know.",
+  "type": "object",
+  "required": ["event", "projects", "labels", "running"],
+  "properties": {
+    "event": {
+      "description": "claim before claiming new work; resume before a restarted worker picks its own run back up.",
+      "type": "string",
+      "enum": ["claim", "resume"]
+    },
+    "projects": {
+      "description": "The projects the worker claims from. Empty is every project.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "labels": {
+      "description": "The labels a node must hold to be claimed. Empty is any node.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "running": {
+      "description": "How many runs this worker has in flight.",
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

@@ -62,6 +62,9 @@ type WorkerServiceConfig struct {
 	// or nil, for Probe's UpstreamOutage field (mill#63). Nil func reports
 	// none, the same as a worker with no gateway in front of it.
 	Outage func() *gateway.UpstreamRefusal
+	// ClaimHold reports why the local worker's claim command is keeping it
+	// from claiming, for Probe's claim_hold_reason. Nil func reports none.
+	ClaimHold func() string
 	// Store resolves an in-flight node's current step for Probe, by its
 	// node ref.
 	//
@@ -146,13 +149,19 @@ func (s *WorkerService) Probe(ctx context.Context, _ *connect.Request[millv1.Pro
 		outage = upstreamOutageProto(s.cfg.Outage())
 	}
 
+	var claimHold string
+	if state == millv1.WorkerState_WORKER_STATE_WAITING_ON_CLAIM_COMMAND && s.cfg.ClaimHold != nil {
+		claimHold = s.cfg.ClaimHold()
+	}
+
 	return connect.NewResponse(&millv1.ProbeResponse{
-		Sidecar:        probeResultProto(sidecar),
-		Signing:        probeResultProto(signing),
-		Forge:          probeResultProto(forgeResult),
-		State:          state,
-		InFlight:       inFlight,
-		UpstreamOutage: outage,
+		Sidecar:         probeResultProto(sidecar),
+		Signing:         probeResultProto(signing),
+		Forge:           probeResultProto(forgeResult),
+		State:           state,
+		InFlight:        inFlight,
+		UpstreamOutage:  outage,
+		ClaimHoldReason: claimHold,
 	}), nil
 }
 

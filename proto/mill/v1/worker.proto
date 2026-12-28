@@ -65,11 +65,14 @@ message ProbeResponse {
   // The worker's own claim/drain state.
   WorkerState state = 4;
   // The runs this worker is driving right now. Non-empty only while state is
-  // draining or claiming; empty once idle.
+  // draining, claiming or waiting; empty once idle.
   repeated InFlightRun in_flight = 5;
   // The upstream outage the worker is waiting out, present only while state
   // is WORKER_STATE_WAITING_ON_UPSTREAM.
   UpstreamOutage upstream_outage = 6;
+  // Why the worker's claim command is keeping it from claiming, present
+  // only while state is WORKER_STATE_WAITING_ON_CLAIM_COMMAND.
+  string claim_hold_reason = 7;
 }
 
 // WorkerState is a worker's own claim/drain state, as `mill status` and
@@ -90,6 +93,9 @@ enum WorkerState {
   // model's upstream refusing every request and has stopped claiming until
   // a probe shows it answering again.
   WORKER_STATE_WAITING_ON_UPSTREAM = 4;
+  // WORKER_STATE_WAITING_ON_CLAIM_COMMAND means the worker's claim command
+  // said not to claim, and the worker is waiting to ask it again.
+  WORKER_STATE_WAITING_ON_CLAIM_COMMAND = 5;
 }
 
 // UpstreamOutage is the upstream refusal a worker is waiting out.
