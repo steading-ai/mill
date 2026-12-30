@@ -738,7 +738,8 @@ func ParseRepo(raw string) (Repo, error) {
 	if err != nil {
 		return Repo{}, err
 	}
-	path = strings.Trim(strings.TrimSuffix(path, ".git"), "/")
+	host = strings.ToLower(host)
+	path = strings.Trim(strings.TrimSuffix(strings.Trim(path, "/"), ".git"), "/")
 	if host == "" || path == "" {
 		return Repo{}, fmt.Errorf("forge: %q names no repository", raw)
 	}
@@ -768,6 +769,10 @@ func splitRepo(raw string) (host, path string, err error) {
 	parsed, err := url.Parse(raw)
 	if err != nil {
 		return "", "", fmt.Errorf("forge: %q is not a repository URL: %w", raw, err)
+	}
+	if parsed.Scheme == "ssh" {
+		// The port is sshd's, and the remote mill builds is HTTPS.
+		return strings.TrimSuffix(parsed.Host, ":"+parsed.Port()), parsed.Path, nil
 	}
 	return parsed.Host, parsed.Path, nil
 }
