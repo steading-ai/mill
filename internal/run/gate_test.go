@@ -349,6 +349,51 @@ var _ = Describe("Gates", Label(testsupport.DBLabel), func() {
 		})
 	})
 
+	Describe("Revising past an answered gate", func() {
+		It("asks again about the revised work, rather than reading the old answer", func() {
+			// Given a gate a person answers between implement and a review
+			// that sends the work back to implement once.
+			const reviewModel = "unhappy-once"
+			workflow := f.variant(ctx, "asked-then-reviewed", func(definition *millv1.Workflow) {
+				review := reviewStep(stepOf(definition, "implement").GetSkill())
+				review.Retries = 0
+				review.Harness = map[string]*millv1.HarnessSettings{
+					run.DefaultHarness: {Options: options(map[string]any{"model": reviewModel})},
+				}
+				insertAfter(definition, "clean-tree", review)
+				insertAfter(definition, "implement", &millv1.Step{
+					Name:     "approach",
+					Kind:     millv1.StepKind_STEP_KIND_GATE,
+					Evidence: millv1.EvidenceKind_EVIDENCE_KIND_GATE,
+					Gate:     &millv1.Gate{Auto: "false", Ask: &millv1.Ask{Title: "Approach?", Body: "Is this right?"}},
+				})
+			})
+			adapter := &reviewer{model: reviewModel, commits: f.commits, until: 1}
+			runner := f.runner(withHarness(adapter), func(o *run.Options) { o.Workflow = workflow })
+			Expect(runner.Execute(ctx, f.nodeRef)).To(Succeed())
+			first := f.theGate(ctx)
+			f.approveGate(ctx, first.GetReference())
+
+			// When the review sends the work back past it.
+			Expect(runner.Execute(ctx, f.nodeRef)).To(Succeed())
+
+			// Then the revised work is a new question.
+			Expect(stepRuns(f.inspect(ctx), "implement")).To(HaveLen(2))
+			gates := f.gatesOn(ctx)
+			Expect(gates).To(HaveLen(2), "the old answer was about the work before the review")
+			second := gates[1]
+			Expect(second.GetId()).NotTo(Equal(first.GetId()))
+			Expect(second.GetStatus()).To(Equal(skiftv1.Status_STATUS_OPEN))
+			Expect(f.runOf(ctx).GetGateNodeId()).To(Equal(second.GetId()))
+
+			// And its own answer is the one that closes the step.
+			f.approveGate(ctx, second.GetReference())
+			Expect(runner.Execute(ctx, f.nodeRef)).To(Succeed())
+			Expect(evidenceOf(f.inspect(ctx), "approach").GetGate()).To(Equal(second.GetId()))
+			Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_DONE))
+		})
+	})
+
 	Describe("The gate's activity record", func() {
 		var logDir string
 

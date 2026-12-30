@@ -1227,6 +1227,9 @@ type RerunResult struct {
 // step asks again. That is a `waiting` run, or one a worker claimed to read
 // the answer and stopped before it did. A `parked` run keeps its gate, which
 // is the breaker's: the next claim reads that one before it runs anything.
+// A parked run a worker claimed and stopped before it read that gate is
+// `stopped`, not `parked`, and loses the gate too: the next claim would not
+// read it as the breaker's, and a run still holding it cannot park again.
 func (s *Store) Rerun(ctx context.Context, runID, fromStep, requestedBy, reason string) (*RerunResult, error) {
 	if reason == "" {
 		reason = "rerun"

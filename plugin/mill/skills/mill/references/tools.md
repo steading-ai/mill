@@ -458,7 +458,9 @@ the node. A run a worker is still holding is refused naming the holder —
 the sessions, is CLI-only and not offered here.
 
 A run waiting on a gate stops waiting on it and asks again when it gets back to
-that step. The old gate still blocks the node until a person completes it.
+that step. The old gate still blocks the node until a person completes it. Do
+not drop it: a dropped gate cannot be completed, and it blocks the node until
+someone removes its `blocks` edge.
 
 | Argument | Type | |
 |---|---|---|

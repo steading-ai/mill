@@ -106,6 +106,34 @@ var _ = Describe("Rerun", Label(testsupport.DBLabel), func() {
 		Expect(result.Run.GetGateNodeId()).To(Equal("gate-1"))
 	}, SpecTimeout(time.Minute))
 
+	// Scenario: a worker claimed a parked run and stopped before it read the
+	// breaker's gate
+	It("takes the breaker's gate off a run stopped while holding it, so the run can park again", func(ctx SpecContext) {
+		l := newLedger(ctx)
+		run, _ := l.runWithWorkflow(ctx, "mill#8")
+		l.fail(ctx, run.GetId(), "implement")
+		_, err := l.store.Park(ctx, l.lease, run.GetId(), "gate-1", millv1.ParkedReason_PARKED_REASON_RETRIES)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = l.store.SetLease(ctx, run.GetId(), "L2", "worker-2")
+		Expect(err).NotTo(HaveOccurred())
+		stopped, err := l.store.ReleaseLease(ctx, "L2", run.GetId())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(stopped.GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_STOPPED))
+		Expect(stopped.GetGateNodeId()).To(Equal("gate-1"))
+
+		result, err := l.store.Rerun(ctx, run.GetId(), "implement", "ivy", "")
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Run.GetGateNodeId()).To(BeEmpty())
+		l.lease = "L3"
+		_, err = l.store.SetLease(ctx, run.GetId(), l.lease, "worker-3")
+		Expect(err).NotTo(HaveOccurred())
+		l.fail(ctx, run.GetId(), "implement")
+		parked, err := l.store.Park(ctx, l.lease, run.GetId(), "gate-2", millv1.ParkedReason_PARKED_REASON_RETRIES)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(parked.GetGateNodeId()).To(Equal("gate-2"))
+	}, SpecTimeout(time.Minute))
+
 	// Scenario: a failed run is reopened by a rerun
 	It("reopens a failed run to stopped, which a claim can resume", func(ctx SpecContext) {
 		l := newLedger(ctx)
