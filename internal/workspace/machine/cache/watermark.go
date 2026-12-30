@@ -2,6 +2,7 @@ package cache
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -26,7 +27,7 @@ func ParseWatermark(text string) (Watermark, error) {
 	text = strings.TrimSpace(text)
 	if share, ok := strings.CutSuffix(text, "%"); ok {
 		percent, err := strconv.ParseFloat(strings.TrimSpace(share), 64)
-		if err != nil || percent <= 0 || percent > 100 {
+		if err != nil || math.IsNaN(percent) || percent <= 0 || percent > 100 {
 			return Watermark{}, fmt.Errorf("%q is not a watermark: a percentage of the filesystem such as 10%%, or a size such as 50G", text)
 		}
 		return Watermark{Percent: percent}, nil
@@ -87,7 +88,7 @@ func ParseSize(text string) (uint64, error) {
 	suffix := strings.ToUpper(text[len(number):])
 	suffix = strings.TrimSuffix(suffix, "B")
 	value, err := strconv.ParseFloat(number, 64)
-	if err != nil || value < 0 {
+	if err != nil || math.IsNaN(value) || value < 0 {
 		return 0, fmt.Errorf("%q is not a size", text)
 	}
 	shift := map[string]uint{"": 0, "K": 10, "M": 20, "G": 30, "T": 40}
@@ -95,5 +96,9 @@ func ParseSize(text string) (uint64, error) {
 	if !ok {
 		return 0, fmt.Errorf("%q is not a size", text)
 	}
-	return uint64(value * float64(uint64(1)<<n)), nil
+	bytes := value * float64(uint64(1)<<n)
+	if bytes >= 1<<64 {
+		return 0, fmt.Errorf("%q is too large a size", text)
+	}
+	return uint64(bytes), nil
 }

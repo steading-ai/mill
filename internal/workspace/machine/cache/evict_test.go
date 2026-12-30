@@ -325,7 +325,7 @@ var _ = Describe("Watermarks", Label("unit"), func() {
 		Expect(size.Of(statfs(0))).To(Equal(uint64(50 << 30)))
 		Expect(size.String()).To(Equal("50G"))
 
-		for _, bad := range []string{"", "0%", "150%", "soon", "-1G"} {
+		for _, bad := range []string{"", "0%", "150%", "soon", "-1G", "NaN%", "NaN", "Inf", "20000000T"} {
 			_, err := cache.ParseWatermark(bad)
 			Expect(err).To(HaveOccurred(), bad)
 		}
