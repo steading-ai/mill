@@ -457,6 +457,9 @@ the node. A run a worker is still holding is refused naming the holder —
 `cancel` it first. `restart`, which replaces the generation, the branch and
 the sessions, is CLI-only and not offered here.
 
+A run waiting on a gate stops waiting on it and asks again when it gets back to
+that step. The old gate still blocks the node until a person completes it.
+
 | Argument | Type | |
 |---|---|---|
 | `run` | string | **required** |

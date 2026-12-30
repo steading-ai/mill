@@ -19,6 +19,7 @@ import (
 	"github.com/steading-ai/mill/internal/harness"
 	"github.com/steading-ai/mill/internal/harness/fake"
 	"github.com/steading-ai/mill/internal/run"
+	"github.com/steading-ai/mill/internal/skift"
 	"github.com/steading-ai/mill/internal/testsupport"
 )
 
@@ -109,6 +110,32 @@ var _ = Describe("Gates", Label(testsupport.DBLabel), func() {
 			// user-assigned children, records it, and files no second gate.
 			Expect(f.gatesOn(ctx)).To(HaveLen(1))
 			Expect(f.gatesOn(ctx)[0].GetId()).To(Equal(filed.GetId()))
+			Expect(f.runOf(ctx).GetGateNodeId()).To(Equal(filed.GetId()))
+		})
+	})
+
+	Describe("A gate an older mill filed", func() {
+		It("is still found after a crash, though it does not say which attempt filed it", func() {
+			workflow := asks("verdict.decision == approve")
+			Expect(f.runner(func(o *run.Options) {
+				o.Workflow = workflow
+				o.Store = &failingStore{StoreServiceClient: f.store}
+			}).Execute(ctx, f.nodeRef)).NotTo(Succeed())
+			filed := f.theGate(ctx)
+			_, err := f.graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
+				RequestId: "spec-unlabel", Project: project,
+				Ops: []*skiftv1.PatchOp{{Op: &skiftv1.PatchOp_UpdateNode{UpdateNode: &skiftv1.UpdateNodeOp{
+					Node:   filed.GetReference(),
+					Labels: &skiftv1.Labels{Values: skift.GateLabels(f.runOf(ctx).GetId(), "merge")},
+				}}}},
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(skift.GateAttempt(f.theGate(ctx))).To(BeZero())
+
+			f.approveGate(ctx, filed.GetReference())
+			Expect(f.runner(func(o *run.Options) { o.Workflow = workflow }).Execute(ctx, f.nodeRef)).To(Succeed())
+
+			Expect(f.theGate(ctx).GetId()).To(Equal(filed.GetId()))
 			Expect(f.runOf(ctx).GetGateNodeId()).To(Equal(filed.GetId()))
 		})
 	})

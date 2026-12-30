@@ -883,6 +883,15 @@ mill#18 had ended failed and is live again
 mill#18 is resumable at implement in generation 1; the sessions and the branch are kept
 ```
 
+A run **waiting on a gate** is how a person sends work back: the gate is
+taken off the run, and when the run reaches the gate step again it files a new
+one about the redone work, on the same branch and the same pull request. The
+old gate stays in skift, and mill never completes a gate, so one still open
+blocks the node until a person completes it. Rerun first and complete it
+second: after the rerun, completing it approves nothing, but a worker that
+sees the answer before the rerun acts on it. A run the circuit breaker
+**parked** keeps its gate.
+
 Two refusals. An `abandoned` run is refused: a later generation has taken the
 node, so reviving this one would put two live runs on it
 ([ledger.md](ledger.md) Invariant 1), and `mill restart` is the verb for a

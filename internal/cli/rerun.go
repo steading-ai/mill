@@ -45,6 +45,10 @@ the same branch, resuming the same sessions.
 "mill restart" is the other verb: a new generation with new session ids,
 which throws the run's work away. This keeps it.
 
+A run waiting on a gate stops waiting on it and asks again when it gets back
+to that step. The old gate still blocks the node until you complete it, so
+rerun first and complete it second.
+
 A run that failed is reopened by the same act, because a rerun is a person
 overruling the ending. A run a later generation has replaced is not: use
 "mill restart" on the node instead.

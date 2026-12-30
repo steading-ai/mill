@@ -91,7 +91,8 @@ RETURNING *;
 -- state Invariant 9 admits a claim on — status stopped, exactly like a
 -- cancel or a drain's boundary release, since nothing holds it either.
 -- ended_at is nulled because runs_terminal_has_ended ties it to the status,
--- and the gate and the park reason go with the ending they belonged to.
+-- and the gate and the park reason go with the ending they belonged to. A
+-- rerun of a live run whose gate step is in the span lands here too.
 -- name: ReopenRun :one
 UPDATE runs
 SET status = 'stopped', ended_at = NULL, lease_id = NULL, worker_ref = '',
