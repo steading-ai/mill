@@ -2,6 +2,8 @@ package redact_test
 
 import (
 	"bytes"
+	"strings"
+	"unicode/utf8"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -90,6 +92,13 @@ var _ = Describe("The redactor", Label("unit"), func() {
 			Expect(chunker.Write([]byte("token=chunk-secret-value"))).To(BeNil())
 			Expect(chunker.Close()).To(Equal([]byte("token=" + redact.Mask)))
 		})
+
+		It("holds a line back while a value that spans lines may have started on it", func() {
+			chunker := redact.NewChunker(redact.New("first-line\nsecond-line"))
+
+			Expect(chunker.Write([]byte("key=first-line\n"))).To(BeNil())
+			Expect(chunker.Write([]byte("second-line done\n"))).To(Equal([]byte("key=" + redact.Mask + " done\n")))
+		})
 	})
 
 	Describe("DeltaHoldback", func() {
@@ -124,6 +133,26 @@ var _ = Describe("The redactor", Label("unit"), func() {
 
 			Expect(first).To(Equal("Hello"), "no registered value means no boundary to protect, so the delta streams straight through")
 			Expect(second).To(Equal(", world!"))
+		})
+
+		It("masks a value whole when a shorter one inside it arrives first", func() {
+			holdback := redact.NewDeltaHoldback(redact.New("token-abcdefgh-suffix", "abcdefgh"))
+
+			first := holdback.Add("block-1", "token-abcdefgh", false)
+			second := holdback.Add("block-1", "-suffix", true)
+
+			Expect(first + second).To(Equal(redact.Mask))
+		})
+
+		It("never cuts a release inside a rune", func() {
+			holdback := redact.NewDeltaHoldback(redact.New("delta-secret-value"))
+			text := strings.Repeat("é", 20)
+
+			first := holdback.Add("block-1", text, false)
+			second := holdback.Add("block-1", "", true)
+
+			Expect(utf8.ValidString(first)).To(BeTrue(), "released %q", first)
+			Expect(first + second).To(Equal(text))
 		})
 	})
 })
