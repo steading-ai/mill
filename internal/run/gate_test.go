@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"connectrpc.com/connect"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -207,6 +208,117 @@ var _ = Describe("Gates", Label(testsupport.DBLabel), func() {
 			}).Execute(ctx, f.nodeRef)
 			Expect(err).To(HaveOccurred())
 			f.assertWriterClosed(ctx, logDir, "merge")
+		})
+	})
+
+	Describe("Sending an answered gate back", func() {
+		rerunFrom := func(step string) {
+			GinkgoHelper()
+			_, err := f.store.Rerun(ctx, connect.NewRequest(&millv1.RerunRequest{
+				RunId: f.runOf(ctx).GetId(), FromStep: step, Reason: "the person wants a change",
+			}))
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		It("redoes the work and asks again about the same pull request", func() {
+			workflow := asks("verdict.decision == approve")
+			runner := f.runner(func(o *run.Options) { o.Workflow = workflow })
+			Expect(runner.Execute(ctx, f.nodeRef)).To(Succeed())
+			first := f.theGate(ctx)
+			opened := evidenceOf(f.inspect(ctx), "pr").GetUrl()
+
+			f.approveGate(ctx, first.GetReference())
+			rerunFrom("implement")
+			Expect(runner.Execute(ctx, f.nodeRef)).To(Succeed())
+
+			gates := f.gatesOn(ctx)
+			Expect(gates).To(HaveLen(2), "the redone work is a new question")
+			second := gates[1]
+			Expect(second.GetId()).NotTo(Equal(first.GetId()))
+			Expect(second.GetStatus()).To(Equal(skiftv1.Status_STATUS_OPEN))
+			waiting := f.runOf(ctx)
+			Expect(waiting.GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_WAITING))
+			Expect(waiting.GetGateNodeId()).To(Equal(second.GetId()))
+			detail := f.inspect(ctx)
+			Expect(stepRuns(detail, "implement")).To(HaveLen(2))
+			Expect(evidenceOf(detail, "pr").GetUrl()).To(Equal(opened))
+
+			f.approveGate(ctx, second.GetReference())
+			Expect(runner.Execute(ctx, f.nodeRef)).To(Succeed())
+			Expect(evidenceOf(f.inspect(ctx), "merge").GetGate()).To(Equal(second.GetId()))
+			Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_DONE))
+		})
+
+		It("asks an earlier gate again too, rather than reading its old answer", func() {
+			workflow := f.variant(ctx, "asked-twice", func(definition *millv1.Workflow) {
+				insertAfter(definition, "gather-context", &millv1.Step{
+					Name:     "approach",
+					Kind:     millv1.StepKind_STEP_KIND_GATE,
+					Evidence: millv1.EvidenceKind_EVIDENCE_KIND_GATE,
+					Gate:     &millv1.Gate{Auto: "false", Ask: &millv1.Ask{Title: "Approach?", Body: "Is this right?"}},
+				})
+				stepOf(definition, "merge").GetGate().Auto = "false"
+			})
+			runner := f.runner(func(o *run.Options) { o.Workflow = workflow })
+			Expect(runner.Execute(ctx, f.nodeRef)).To(Succeed())
+			f.approveGate(ctx, f.theGate(ctx).GetReference())
+			Expect(runner.Execute(ctx, f.nodeRef)).To(Succeed())
+			gates := f.gatesOn(ctx)
+			Expect(gates).To(HaveLen(2), "the approach was approved and the merge is asked about")
+			f.approveGate(ctx, gates[1].GetReference())
+
+			rerunFrom("gather-context")
+			Expect(runner.Execute(ctx, f.nodeRef)).To(Succeed())
+
+			gates = f.gatesOn(ctx)
+			Expect(gates).To(HaveLen(3))
+			Expect(gates[2].GetTitle()).To(Equal("Approach?"))
+			Expect(f.runOf(ctx).GetGateNodeId()).To(Equal(gates[2].GetId()))
+		})
+
+		It("does not take the old answer when the crash that orphaned its gate came first", func() {
+			// The first attempt filed the gate and died before the ledger
+			// heard of it, so the attempt that waited on it is the second.
+			workflow := asks("verdict.decision == approve")
+			runner := f.runner(func(o *run.Options) { o.Workflow = workflow })
+			Expect(f.runner(func(o *run.Options) {
+				o.Workflow = workflow
+				o.Store = &failingStore{StoreServiceClient: f.store}
+			}).Execute(ctx, f.nodeRef)).NotTo(Succeed())
+			first := f.theGate(ctx)
+			f.approveGate(ctx, first.GetReference())
+			Expect(runner.Execute(ctx, f.nodeRef)).To(Succeed())
+			Expect(f.runOf(ctx).GetGateNodeId()).To(Equal(first.GetId()))
+
+			rerunFrom("implement")
+			Expect(runner.Execute(ctx, f.nodeRef)).To(Succeed())
+
+			gates := f.gatesOn(ctx)
+			Expect(gates).To(HaveLen(2))
+			Expect(f.runOf(ctx).GetGateNodeId()).To(Equal(gates[1].GetId()))
+		})
+
+		It("files the new gate once when the process dies before recording it", func() {
+			workflow := asks("verdict.decision == approve")
+			runner := f.runner(func(o *run.Options) { o.Workflow = workflow })
+			Expect(runner.Execute(ctx, f.nodeRef)).To(Succeed())
+			f.approveGate(ctx, f.theGate(ctx).GetReference())
+			rerunFrom("implement")
+
+			Expect(f.runner(func(o *run.Options) {
+				o.Workflow = workflow
+				o.Store = &failingStore{StoreServiceClient: f.store}
+			}).Execute(ctx, f.nodeRef)).NotTo(Succeed())
+			gates := f.gatesOn(ctx)
+			Expect(gates).To(HaveLen(2))
+			second := gates[1]
+			Expect(f.runOf(ctx).GetGateNodeId()).To(BeEmpty(), "the ledger missed the write")
+
+			f.approveGate(ctx, second.GetReference())
+			Expect(runner.Execute(ctx, f.nodeRef)).To(Succeed())
+
+			Expect(f.gatesOn(ctx)).To(HaveLen(2), "the second gate was found, not filed again")
+			Expect(f.runOf(ctx).GetGateNodeId()).To(Equal(second.GetId()))
 		})
 	})
 

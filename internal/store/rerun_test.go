@@ -51,6 +51,61 @@ var _ = Describe("Rerun", Label(testsupport.DBLabel), func() {
 		Expect(l.currentStep(ctx, run.GetId(), workflow)).To(Equal("simplify"))
 	}, SpecTimeout(time.Minute))
 
+	// Scenario: a run waiting on a gate is sent back
+	It("takes the gate off a waiting run, so the redone gate step files its own", func(ctx SpecContext) {
+		l := newLedger(ctx)
+		run, workflow := l.runWithWorkflow(ctx, "mill#8")
+		l.close(ctx, run.GetId(), "implement")
+		asked := l.startKind(ctx, run.GetId(), "simplify", millv1.StepKind_STEP_KIND_GATE)
+		_, err := l.store.MarkWaiting(ctx, l.lease, run.GetId(), "gate-1", asked.GetId())
+		Expect(err).NotTo(HaveOccurred())
+
+		result, err := l.store.Rerun(ctx, run.GetId(), "implement", "ivy", "not like this")
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Reopened).To(BeFalse(), "the run had not ended")
+		Expect(result.Run.GetGateNodeId()).To(BeEmpty())
+		Expect(result.Run.GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_STOPPED))
+		Expect(l.currentStep(ctx, run.GetId(), workflow)).To(Equal("implement"))
+	}, SpecTimeout(time.Minute))
+
+	// Scenario: a worker claimed the run to read the answer and stopped
+	// before it did
+	It("takes the gate off a run stopped between the claim and the answer", func(ctx SpecContext) {
+		l := newLedger(ctx)
+		run, _ := l.runWithWorkflow(ctx, "mill#8")
+		l.close(ctx, run.GetId(), "implement")
+		asked := l.startKind(ctx, run.GetId(), "simplify", millv1.StepKind_STEP_KIND_GATE)
+		_, err := l.store.MarkWaiting(ctx, l.lease, run.GetId(), "gate-1", asked.GetId())
+		Expect(err).NotTo(HaveOccurred())
+		_, err = l.store.SetLease(ctx, run.GetId(), "L2", "worker-2")
+		Expect(err).NotTo(HaveOccurred())
+		stopped, err := l.store.ReleaseLease(ctx, "L2", run.GetId())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(stopped.GetGateNodeId()).To(Equal("gate-1"))
+
+		result, err := l.store.Rerun(ctx, run.GetId(), "implement", "ivy", "")
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Run.GetGateNodeId()).To(BeEmpty())
+	}, SpecTimeout(time.Minute))
+
+	// Scenario: a parked run keeps the breaker's gate, which is what the next
+	// claim reads before it hands the parked step its attempts back
+	It("leaves a parked run its gate", func(ctx SpecContext) {
+		l := newLedger(ctx)
+		run, _ := l.runWithWorkflow(ctx, "mill#8")
+		l.fail(ctx, run.GetId(), "implement")
+		_, err := l.store.Park(ctx, l.lease, run.GetId(), "gate-1", millv1.ParkedReason_PARKED_REASON_RETRIES)
+		Expect(err).NotTo(HaveOccurred())
+
+		result, err := l.store.Rerun(ctx, run.GetId(), "implement", "ivy", "")
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Run.GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_PARKED))
+		Expect(result.Run.GetGateNodeId()).To(Equal("gate-1"))
+	}, SpecTimeout(time.Minute))
+
 	// Scenario: a failed run is reopened by a rerun
 	It("reopens a failed run to stopped, which a claim can resume", func(ctx SpecContext) {
 		l := newLedger(ctx)
