@@ -17,6 +17,7 @@ import (
 	"connectrpc.com/connect"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/onsi/gomega/gbytes"
 
 	skiftv1 "github.com/steading-ai/skift/gen/skift/v1"
 
@@ -833,6 +834,64 @@ var _ = Describe("The worker", Label(testsupport.DBLabel), func() {
 				Should(Equal(skiftv1.Status_STATUS_OPEN))
 			Consistently(func() int64 { return counter.claims.Load() }, 2*time.Second, 100*time.Millisecond).
 				Should(Equal(int64(2)), "the third slot never opens because nothing frees the two reclaim took")
+		})
+
+		// Scenario: a person sent a run back and has not completed the old
+		// gate, which still blocks its node when the worker starts.
+		It("leaves a run sent back from a gate until its old gate is completed", func() {
+			By("given a run sent back from its merge gate, whose old gate is still open")
+			sent := f.node(ctx, "the work sent back", "Change the README's first line.")
+			workflow := f.variant(ctx, "asked-fix", func(definition *millv1.Workflow) {
+				stepOf(definition, "merge").GetGate().Auto = "false"
+			})
+			asking := func(o *run.Options) { o.Workflow = workflow }
+			f.script(f.quickFixScripts()...)
+			Expect(f.runner(quick, asking).Execute(ctx, sent)).To(Succeed())
+			gate := f.theGate(ctx)
+			sentID := f.runOfRef(ctx, sent).GetId()
+			_, err := f.store.Rerun(ctx, connect.NewRequest(&millv1.RerunRequest{RunId: sentID, FromStep: "implement"}))
+			Expect(err).NotTo(HaveOccurred())
+
+			By("and another node that is ready")
+			ready := f.createNode(ctx, &skiftv1.CreateNodeOp{Title: "an unrelated fix", Body: "Change the README's second line."})
+			held := fake.Script{Hold: true, Cancelled: fake.Terminal("stopped", nil, nil)}
+			f.script(held, held)
+
+			By("when a worker starts")
+			log := gbytes.NewBuffer()
+			worker := f.workerOver(f.runner(quick, asking), func(o *run.WorkerOptions) {
+				o.Concurrency = 2
+				o.Wait = time.Second
+				o.Log = slog.New(slog.NewTextHandler(log, nil))
+			})
+			killable, kill := context.WithCancel(ctx)
+			done := startWorker(killable, worker)
+			DeferCleanup(func() {
+				kill()
+				Eventually(done, time.Minute).Should(Receive())
+			})
+
+			By("then the ready node is worked, and the one sent back is not claimed")
+			Eventually(func() millv1.RunStatus { return f.runOfRef(ctx, ready).GetStatus() }, time.Minute, 100*time.Millisecond).
+				Should(Equal(millv1.RunStatus_RUN_STATUS_RUNNING))
+			Consistently(func(g Gomega) {
+				waiting := f.runOfRef(ctx, sent)
+				g.Expect(waiting.GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_STOPPED))
+				g.Expect(waiting.GetLeaseId()).To(BeEmpty())
+				g.Expect(f.statusOf(ctx, sent)).To(Equal(skiftv1.Status_STATUS_OPEN))
+			}, 3*time.Second, 200*time.Millisecond).Should(Succeed())
+
+			By("and the log says why, once")
+			Expect(strings.Count(string(log.Contents()), "reclaiming a resumable run")).To(Equal(1))
+			Expect(string(log.Contents())).To(ContainSubstring("blocked by gate " + gate.GetReference()))
+
+			By("and completing the old gate lets the worker pick the same run up at the step it was sent to")
+			f.approveGate(ctx, gate.GetReference())
+			Eventually(func() millv1.RunStatus { return f.runOfRef(ctx, sent).GetStatus() }, time.Minute, 100*time.Millisecond).
+				Should(Equal(millv1.RunStatus_RUN_STATUS_RUNNING))
+			Expect(f.runOfRef(ctx, sent).GetId()).To(Equal(sentID))
+			Eventually(func() int { return len(stepRuns(f.inspectRun(ctx, sentID), "implement")) }, time.Minute, 100*time.Millisecond).
+				Should(Equal(2))
 		})
 
 		It("still claims fresh work with whatever concurrency reclaim did not use", func() {

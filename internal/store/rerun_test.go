@@ -66,6 +66,7 @@ var _ = Describe("Rerun", Label(testsupport.DBLabel), func() {
 		Expect(result.Reopened).To(BeFalse(), "the run had not ended")
 		Expect(result.Run.GetGateNodeId()).To(BeEmpty())
 		Expect(result.Run.GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_STOPPED))
+		Expect(result.Run.GetWorkerRef()).To(Equal(run.GetWorkerRef()), "its workspace is still on that worker's host")
 		Expect(l.currentStep(ctx, run.GetId(), workflow)).To(Equal("implement"))
 	}, SpecTimeout(time.Minute))
 
@@ -149,6 +150,7 @@ var _ = Describe("Rerun", Label(testsupport.DBLabel), func() {
 		Expect(result.Reopened).To(BeTrue())
 		Expect(result.Run.GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_STOPPED))
 		Expect(result.Run.GetLeaseId()).To(BeEmpty())
+		Expect(result.Run.GetWorkerRef()).To(Equal(run.GetWorkerRef()), "its workspace is still on that worker's host")
 		Expect(l.currentStep(ctx, run.GetId(), workflow)).To(Equal("simplify"))
 	}, SpecTimeout(time.Minute))
 

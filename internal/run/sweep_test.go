@@ -397,6 +397,102 @@ var _ = Describe("The stranded-run sweep", Label(testsupport.DBLabel), func() {
 		Expect(report.Of(machine.FindingFailure)[0].Detail).To(ContainSubstring("the forge is down"))
 	})
 
+	Describe("A run a person sent back", func() {
+		// waiting drives the node to a merge gate no policy closes.
+		waiting := func() {
+			GinkgoHelper()
+			workflow := f.variant(ctx, "asked-fix", func(definition *millv1.Workflow) {
+				stepOf(definition, "merge").GetGate().Auto = "false"
+			})
+			f.script(f.quickFixScripts()...)
+			Expect(f.runner(func(o *run.Options) { o.Workflow = workflow }).Execute(ctx, f.nodeRef)).To(Succeed())
+			Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_WAITING))
+		}
+		sentBack := func() {
+			GinkgoHelper()
+			res, err := f.store.Rerun(ctx, connect.NewRequest(&millv1.RerunRequest{
+				RunId: f.runOf(ctx).GetId(), FromStep: "implement", Reason: "not like this",
+			}))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res.Msg.GetRun().GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_STOPPED))
+		}
+
+		// Scenario: The person gives up on the work they sent back
+		//   Given a run sent back from its merge gate, and its node dropped
+		//   When the worker sweeps
+		//   Then the run is failed and its workspace destroyed
+		It("is failed once its node is dropped", func() {
+			waiting()
+			first := f.runOf(ctx)
+			sentBack()
+			f.drop(ctx, f.nodeRef)
+
+			report := sweep()
+
+			after := f.inspectRun(ctx, first.GetId()).GetSummary()
+			Expect(after.GetRun().GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_FAILED))
+			Expect(after.GetWorkspace().GetState()).To(Equal(millv1.WorkspaceState_WORKSPACE_STATE_DESTROYED))
+			Expect(stranded(report)).To(HaveLen(1))
+			Expect(stranded(report)[0].Name).To(Equal(first.GetId()))
+		})
+
+		// Scenario: The person merges it by hand after all (ADR-020)
+		//   Given a run sent back from its merge gate
+		//   And its pull request merged and its node completed by a person
+		//   When the worker sweeps
+		//   Then the run is done and its workspace destroyed
+		It("is done once its pull request is merged by hand", func() {
+			waiting()
+			first := f.runOf(ctx)
+			sentBack()
+			f.forge.pr.State = "merged"
+			f.approveGate(ctx, f.theGate(ctx).GetReference())
+			f.complete(ctx, f.nodeRef)
+
+			report := sweep()
+
+			after := f.inspectRun(ctx, first.GetId()).GetSummary()
+			Expect(after.GetRun().GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_DONE))
+			Expect(after.GetWorkspace().GetState()).To(Equal(millv1.WorkspaceState_WORKSPACE_STATE_DESTROYED))
+			Expect(stranded(report)).To(HaveLen(1))
+			Expect(stranded(report)[0].Action).To(Equal("done"))
+		})
+
+		// Scenario: A failed run is reopened on a node that is already closed
+		//   Given a run failed because its node was dropped, reopened by a rerun
+		//   When the worker sweeps
+		//   Then the run is failed again rather than left stopped
+		It("is failed again when the rerun reopened it on a closed node", func() {
+			waiting()
+			first := f.runOf(ctx)
+			f.drop(ctx, f.nodeRef)
+			sweep()
+			Expect(f.inspectRun(ctx, first.GetId()).GetSummary().GetRun().GetStatus()).
+				To(Equal(millv1.RunStatus_RUN_STATUS_FAILED))
+			sentBack()
+
+			report := sweep()
+
+			Expect(f.inspectRun(ctx, first.GetId()).GetSummary().GetRun().GetStatus()).
+				To(Equal(millv1.RunStatus_RUN_STATUS_FAILED))
+			Expect(stranded(report)).To(HaveLen(1))
+		})
+
+		// Scenario: A person is still deciding
+		//   Given a run sent back from its merge gate, whose old gate is open
+		//   When the worker sweeps
+		//   Then the run is still stopped
+		It("is left alone while its node is open", func() {
+			waiting()
+			sentBack()
+
+			report := sweep()
+
+			Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_STOPPED))
+			Expect(report.Findings).To(BeEmpty())
+		})
+	})
+
 	// Scenario: A completion the store missed is caught up
 	//   Given a run whose completing patch landed and whose store write did not
 	//   When the worker sweeps

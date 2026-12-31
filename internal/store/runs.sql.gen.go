@@ -628,7 +628,7 @@ func (q *Queries) ReleaseRunLease(ctx context.Context, arg ReleaseRunLeaseParams
 
 const reopenRun = `-- name: ReopenRun :one
 UPDATE runs
-SET status = 'stopped', ended_at = NULL, lease_id = NULL, worker_ref = '',
+SET status = 'stopped', ended_at = NULL, lease_id = NULL,
     cancel_requested = false, gate_node_id = NULL, parked_reason = NULL
 WHERE id = $1
 RETURNING id, node_id, node_ref, generation, context_id, workflow_id, status, lease_id, worker_ref, gate_node_id, parked_reason, cancel_requested, branch, tier, created_at, updated_at, ended_at, complete_request_id
@@ -641,6 +641,8 @@ RETURNING id, node_id, node_ref, generation, context_id, workflow_id, status, le
 // ended_at is nulled because runs_terminal_has_ended ties it to the status,
 // and the gate and the park reason go with the ending they belonged to. A
 // rerun of a live run whose gate step is in the span lands here too.
+// worker_ref stays: the last worker's host still holds the workspace, and the
+// sweep there is what ends the run if its node closes before the next claim.
 func (q *Queries) ReopenRun(ctx context.Context, id string) (Run, error) {
 	row := q.db.QueryRow(ctx, reopenRun, id)
 	var i Run
