@@ -286,7 +286,7 @@ for step in run.workflow.steps starting at run.current_step():
           return                                   # the attempt stays open: the answer closes it
       failed:
           store.Fail(sr, exit)
-          attempts = store.Attempt(run, step)                 # since the last attempt a human paid for
+          attempts = store.Attempt(run, step)                 # since the last attempt a human paid for: an answered park, or a rerun
           if result.verdict == revise:                        # a judgment, not the step's own failure
               if step.on_failure == revise <target> and attempts <= step.retries: supersede; continue
               else: park

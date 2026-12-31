@@ -17,8 +17,8 @@ import (
 // same session, with what the last attempt failed on as the next prompt.
 // The fourth failure is the one that has nowhere left to go, and only then
 // is `on_failure` consulted. What counts is measured from the last attempt a
-// human paid for, so a run resumed out of a park gets a fresh set (see
-// [state.attemptsAt]).
+// human paid for, so a run resumed out of a park, or sent back by a rerun,
+// gets a fresh set (see [state.attemptsAt]).
 //
 // A revise is consulted once per set of retries: the attempt that spends the
 // last one supersedes the span, and a step that fails again with its retries

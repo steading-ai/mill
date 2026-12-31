@@ -380,48 +380,82 @@ func exitOf(exit *harnessv1.ProcessExit) string {
 }
 
 // restoreRetried recovers, from the ledger, the attempt each step's retries
-// are measured from. A human who answered a park gate paid for a fresh set
-// of attempts at the parked step, and the worker that resumed the run
-// recorded that in its own head; a worker that takes the run over later —
-// after a restart, a crash, a lease that expired — must not charge those
-// attempts again (Invariant 10: nothing is carried in the worker's head).
-//
-// The audit trail says it: the `resume` event that answered a `park`, and
-// the attempt that failed into that park, which is the last one the human
-// paid for. Only the parked step's counter moves, as resumePark moves it.
+// are measured from. A human who paid for a fresh set of attempts paid the
+// run and not the worker that heard it; a worker that takes the run over
+// later — after a restart, a crash, a lease that expired — must not charge
+// those attempts again (Invariant 10: nothing is carried in the worker's
+// head).
 func (r *Runner) restoreRetried(ctx context.Context, s *state) error {
 	history, err := call(ctx, r.options.Store.History, &millv1.HistoryRequest{Id: s.run.GetId()})
 	if err != nil {
 		return err
 	}
+	detail, err := call(ctx, r.options.Store.Inspect, &millv1.InspectRequest{Id: s.run.GetId()})
+	if err != nil {
+		return err
+	}
+	for step, attempt := range paidAttempts(history.GetEvents(), detail) {
+		s.retried[step] = max(s.retried[step], attempt)
+	}
+	return nil
+}
+
+// AttemptsUsed is how many attempts at a step count against its retries, by
+// the circuit breaker's own reading of the ledger. Zero is a step with a
+// fresh set, which is what a rerun or an answered park leaves.
+func AttemptsUsed(events []*millv1.Event, detail *millv1.InspectResponse, step string) int64 {
+	latest := latestStepRun(detail, step)
+	if latest == nil {
+		return 0
+	}
+	// Measured from the attempt that would come next, so that the latest is
+	// judged like the ones before it: an aborted one costs nothing.
+	return attemptsSince(detail, step, paidAttempts(events, detail)[step], latest.GetAttempt()+1) - 1
+}
+
+// paidAttempts is the last attempt at each step a human has paid for, read
+// from the audit trail. A step nobody paid for is absent.
+//
+// An answered park pays for the parked step and no other: the `resume` event
+// says the `park` before it was answered, and the attempt that failed into
+// that park is the last one paid for. A `rerun` pays for every step from the
+// one it names onward, because all of that work is redone. A revise writes
+// no such event. It supersedes the same rows, but the workflow asked for it
+// and not a person, so its attempts still count and its loop still ends.
+func paidAttempts(events []*millv1.Event, detail *millv1.InspectResponse) map[string]int64 {
+	attempts := map[string]*millv1.StepRun{}
+	for _, d := range detail.GetSteps() {
+		attempts[d.GetStepRun().GetId()] = d.GetStepRun()
+	}
+	started := map[string]int64{}
+	paid := map[string]int64{}
 	var failed, parkedOn string
-	paid := map[string]bool{}
-	for _, event := range history.GetEvents() {
+	for _, event := range events {
 		switch event.GetOp() {
+		case "start_step_run":
+			sr := attempts[event.GetStepRunId()]
+			started[sr.GetStepName()] = sr.GetAttempt()
 		case "fail_step_run", "abort_step_run":
 			failed = event.GetStepRunId()
 		case "park":
 			parkedOn = failed
 		case "resume":
-			if parkedOn != "" {
-				paid[parkedOn] = true
+			if sr := attempts[parkedOn]; sr != nil {
+				paid[sr.GetStepName()] = max(paid[sr.GetStepName()], sr.GetAttempt())
+			}
+		case "rerun":
+			from := event.GetAfter().GetFields()["from"].GetStringValue()
+			redone := false
+			for _, step := range detail.GetWorkflow().GetSteps() {
+				name := step.GetName()
+				redone = redone || name == from
+				if redone {
+					paid[name] = max(paid[name], started[name])
+				}
 			}
 		}
 	}
-	if len(paid) == 0 {
-		return nil
-	}
-	detail, err := call(ctx, r.options.Store.Inspect, &millv1.InspectRequest{Id: s.run.GetId()})
-	if err != nil {
-		return err
-	}
-	for _, d := range detail.GetSteps() {
-		sr := d.GetStepRun()
-		if paid[sr.GetId()] && sr.GetAttempt() > s.retried[sr.GetStepName()] {
-			s.retried[sr.GetStepName()] = sr.GetAttempt()
-		}
-	}
-	return nil
+	return paid
 }
 
 // resumePark is the other half of the breaker: a claim that took over a

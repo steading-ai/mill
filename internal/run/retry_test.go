@@ -3,7 +3,9 @@ package run_test
 import (
 	"context"
 	"strings"
+	"time"
 
+	"connectrpc.com/connect"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -134,6 +136,170 @@ var _ = Describe("Retries are the step's own", Label(testsupport.DBLabel), func(
 			To(BeNumerically(">=", rounds), "one for every attempt of the check")
 	})
 })
+
+// A person who sends work back pays for a fresh set of attempts, as one who
+// answers a park gate does. The workflow's own revise supersedes the same
+// rows and pays for nothing (docs/domain-model.md §Step).
+var _ = Describe("Retries after a person's rerun", Label(testsupport.DBLabel), func() {
+	var f *fixture
+	var ctx context.Context
+
+	BeforeEach(func() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(context.Background())
+		DeferCleanup(cancel)
+		f = start(ctx)
+		f.node(ctx, "one line change", "Change the README's first line.")
+	})
+
+	unhappy := failed("the suite is red")
+	fine := ok("the suite is green")
+
+	// checked is quick-fix with a merge gate that always asks, and before it
+	// a review that revises implement once and has no retries of its own.
+	checked := func(options ...func(*run.Options)) *run.Runner {
+		GinkgoHelper()
+		workflow := f.variant(ctx, "checked-fix", func(definition *millv1.Workflow) {
+			review := reviewStep(stepOf(definition, "implement").GetSkill())
+			review.Retries = 0
+			insertAfter(definition, "clean-tree", review)
+			stepOf(definition, "merge").GetGate().Auto = "false"
+		})
+		return f.runner(append(options, func(o *run.Options) { o.Workflow = workflow })...)
+	}
+	// rounds scripts one pass from implement to the pull request per review,
+	// each ending in that review, and a session for the `pr` step after one
+	// that passes.
+	work := func() fake.Script {
+		return fake.Script{Terminal: fake.Terminal("work", nil, usage(1)), Do: f.commits}
+	}
+	rounds := func(reviews ...fake.Script) []fake.Script {
+		var scripts []fake.Script
+		for _, review := range reviews {
+			scripts = append(scripts, work(), work(), review)
+			if review.Terminal.Exit.Status == 0 {
+				scripts = append(scripts, work())
+			}
+		}
+		return scripts
+	}
+	rerun := func() {
+		GinkgoHelper()
+		_, err := f.store.Rerun(ctx, connect.NewRequest(&millv1.RerunRequest{
+			RunId: f.runOf(ctx).GetId(), FromStep: "implement", Reason: "not like this",
+		}))
+		Expect(err).NotTo(HaveOccurred())
+	}
+	// sendBack reruns from implement and completes the gate the run waited
+	// on, which is what a person does to have the work redone.
+	sendBack := func() {
+		GinkgoHelper()
+		gates := f.gatesOn(ctx)
+		rerun()
+		f.approveGate(ctx, gates[len(gates)-1].GetReference())
+	}
+	// used is what `mill explain` says of the review.
+	used := func() int64 {
+		GinkgoHelper()
+		history, err := f.store.History(ctx, connect.NewRequest(&millv1.HistoryRequest{Id: f.runOf(ctx).GetId()}))
+		Expect(err).NotTo(HaveOccurred())
+		return run.AttemptsUsed(history.Msg.GetEvents(), f.inspect(ctx), "review")
+	}
+
+	It("a step with no retries still sends the work back the first time it fails", func() {
+		f.script(append([]fake.Script{work()}, rounds(fine, unhappy, fine)...)...)
+		runner := checked()
+		Expect(runner.Execute(ctx, f.nodeRef)).To(Succeed())
+		Expect(used()).To(Equal(int64(1)))
+		sendBack()
+		Expect(used()).To(BeZero(), "the person paid for the attempt so far")
+
+		Expect(runner.Execute(ctx, f.nodeRef)).To(Succeed())
+
+		Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_WAITING), "the gate asks again")
+		Expect(stepRuns(f.inspect(ctx), "implement")).To(HaveLen(3), "the first, the person's, and the review's")
+		Expect(used()).To(Equal(int64(2)))
+	})
+
+	It("and again after a second rerun", func() {
+		f.script(append([]fake.Script{work()}, rounds(fine, unhappy, fine, unhappy, fine)...)...)
+		runner := checked()
+		Expect(runner.Execute(ctx, f.nodeRef)).To(Succeed())
+		for range 2 {
+			sendBack()
+			Expect(runner.Execute(ctx, f.nodeRef)).To(Succeed())
+			Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_WAITING))
+		}
+		Expect(stepRuns(f.inspect(ctx), "implement")).To(HaveLen(5))
+	})
+
+	It("but the workflow's own revise still counts, so its loop parks at the limit", func() {
+		f.script(append([]fake.Script{work()}, rounds(fine, unhappy, unhappy)...)...)
+		runner := checked()
+		Expect(runner.Execute(ctx, f.nodeRef)).To(Succeed())
+		sendBack()
+
+		Expect(runner.Execute(ctx, f.nodeRef)).To(Succeed())
+
+		Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_PARKED))
+		Expect(stepRuns(f.inspect(ctx), "review")).To(HaveLen(3))
+		Expect(used()).To(Equal(int64(2)), "the revise and the attempt that parked")
+	})
+
+	It("a step past the one the run is on gets its attempts back too", func() {
+		// The review sent the work back, and the person stops the redo and
+		// sends it back their own way: the review will judge that work, and
+		// not the work it already refused.
+		hold := fake.Script{Hold: true, Cancelled: fake.Terminal("stopped", nil, nil)}
+		scripts := append([]fake.Script{work()}, rounds(unhappy)...)
+		scripts = append(append(scripts, hold), rounds(unhappy, fine)...)
+		f.script(scripts...)
+		runner := checked(func(o *run.Options) { o.Interval = time.Second; o.Grace = 5 * time.Second })
+		done := make(chan error, 1)
+		go func() { done <- runner.Execute(ctx, f.nodeRef) }()
+		Eventually(func() int {
+			if f.runOf(ctx) == nil {
+				return 0
+			}
+			return len(stepRuns(f.inspect(ctx), "implement"))
+		}, time.Minute, 100*time.Millisecond).Should(Equal(2))
+		Expect(f.cancelRun(ctx)).To(Succeed())
+		Eventually(done, time.Minute).Should(Receive(BeNil()))
+		rerun()
+
+		Expect(runner.Execute(ctx, f.nodeRef)).To(Succeed())
+
+		Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_WAITING))
+		Expect(stepRuns(f.inspect(ctx), "review")).To(HaveLen(3))
+	})
+
+	It("a run asking at the terminal hears of the rerun as well", func() {
+		f.script(append([]fake.Script{work()}, rounds(fine, unhappy, fine)...)...)
+		person := &secondThoughts{rerun: rerun}
+
+		Expect(checked(func(o *run.Options) { o.Answers = person }).Execute(ctx, f.nodeRef)).To(Succeed())
+
+		Expect(person.asked).To(Equal(2))
+		Expect(f.runOf(ctx).GetStatus()).To(Equal(millv1.RunStatus_RUN_STATUS_DONE))
+		Expect(stepRuns(f.inspect(ctx), "review")).To(HaveLen(3))
+	})
+})
+
+// secondThoughts is a person who sends the work back from another terminal
+// while the first question is still on the screen, and says yes to both.
+type secondThoughts struct {
+	rerun func()
+	asked int
+}
+
+// Answer approves, after the rerun the first time.
+func (p *secondThoughts) Answer(context.Context, run.Ask) (bool, error) {
+	p.asked++
+	if p.asked == 1 {
+		p.rerun()
+	}
+	return true, nil
+}
 
 // retriedReview is quick-fix with a review step whose retries and on_failure
 // the spec chooses: the step that fails on its own account, with or without

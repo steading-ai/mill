@@ -465,9 +465,9 @@ type state struct {
 	// comments the rounds that worker saw.
 	findings map[string][]string
 	// retried is the attempt each step's retry count is measured from. A
-	// human answering a park gate pays for a fresh set of attempts, and
-	// this is where that is recorded (docs/architecture.md §"The circuit
-	// breaker").
+	// human answering a park gate, or sending work back with a rerun, pays
+	// for a fresh set of attempts, and this is where that is recorded
+	// (docs/architecture.md §"The circuit breaker").
 	retried map[string]int64
 	// span is every attempt this worker made since the last one a human
 	// paid for, oldest first and across every step, which is what the park
@@ -528,10 +528,15 @@ func (s *state) record(step, findings string) {
 // (docs/domain-model.md §Step), so a restart under a running step, or an
 // outage the run waited out, costs the run nothing but the time.
 func (s *state) attemptsAt(detail *millv1.InspectResponse, step string, attempt int64) int64 {
-	counted := attempt - s.retried[step]
+	return attemptsSince(detail, step, s.retried[step], attempt)
+}
+
+// attemptsSince is [state.attemptsAt] measured from the attempt paid.
+func attemptsSince(detail *millv1.InspectResponse, step string, paid, attempt int64) int64 {
+	counted := attempt - paid
 	for _, d := range detail.GetSteps() {
 		sr := d.GetStepRun()
-		if sr.GetStepName() != step || sr.GetAttempt() <= s.retried[step] || sr.GetAttempt() >= attempt {
+		if sr.GetStepName() != step || sr.GetAttempt() <= paid || sr.GetAttempt() >= attempt {
 			continue
 		}
 		if sr.GetStatus() == millv1.StepRunStatus_STEP_RUN_STATUS_ABORTED ||

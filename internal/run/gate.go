@@ -561,6 +561,11 @@ func (r *Runner) askNow(ctx context.Context, s *state, gate *skiftv1.Node) error
 		return err
 	}
 	s.run = leased.GetRun()
+	// The run held no lease while the question was up, so a rerun may have
+	// sent the work back in the meantime and paid for its attempts.
+	if err := r.restoreRetried(ctx, s); err != nil {
+		return err
+	}
 	r.printf("  gate %s answered at the terminal: %s\n", gate.GetReference(), decision(approved))
 	return errAnswered
 }
