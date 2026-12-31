@@ -457,6 +457,12 @@ the node. A run a worker is still holding is refused naming the holder —
 `cancel` it first. `restart`, which replaces the generation, the branch and
 the sessions, is CLI-only and not offered here.
 
+A run waiting on a gate stops waiting on it. When it gets back to that step it
+asks again, unless the gate's `auto` policy holds for the redone work, and then
+it closes without asking. The old gate still blocks the node until a person
+completes it, and `gate` names it. Do not drop it: a dropped gate cannot be completed, and it blocks the node until
+someone removes its `blocks` edge.
+
 | Argument | Type | |
 |---|---|---|
 | `run` | string | **required** |
@@ -471,9 +477,13 @@ the sessions, is CLI-only and not offered here.
   "through": "clean-tree",
   "generation": 1,
   "superseded": ["implement", "clean-tree"],
-  "what_happens": "superseded implement, clean-tree; resumable at implement in generation 1"
+  "gate": "mill#21",
+  "what_happens": "superseded implement, clean-tree; resumable at implement in generation 1; next, complete gate mill#21, so a worker can claim mill#18"
 }
 ```
+
+`gate` is absent when nothing blocks the node. When skift cannot be reached it
+is the id of the gate the run was waiting on, and `what_happens` says so.
 
 `what_happens` gains `; the run had ended and is live again` when the rerun
 reopened a failed run.

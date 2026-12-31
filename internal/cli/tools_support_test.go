@@ -312,6 +312,44 @@ func (g *gateFixture) fileGate(ctx context.Context, runID, step, title string) {
 	g.title = title
 }
 
+// answer applies one operation to the gate, as the person it was put to.
+func (g *gateFixture) answer(ctx context.Context, op *skiftv1.PatchOp) {
+	GinkgoHelper()
+	_, err := g.graph.ApplyPatch(ctx, &skiftv1.ApplyPatchRequest{
+		RequestId: "cli-spec-answer-" + g.gateRef, Project: skiftProject, Ops: []*skiftv1.PatchOp{op},
+	})
+	Expect(err).NotTo(HaveOccurred())
+}
+
+// complete completes the gate, which is a person's yes.
+func (g *gateFixture) complete(ctx context.Context) {
+	GinkgoHelper()
+	g.answer(ctx, &skiftv1.PatchOp{Op: &skiftv1.PatchOp_CompleteNode{CompleteNode: &skiftv1.CompleteNodeOp{
+		Node: g.gateRef, Result: &skiftv1.Result{Body: "the spec says yes"},
+	}}})
+}
+
+// drop drops the gate, which leaves its edge blocking the node.
+func (g *gateFixture) drop(ctx context.Context) {
+	GinkgoHelper()
+	g.answer(ctx, &skiftv1.PatchOp{Op: &skiftv1.PatchOp_DropNode{DropNode: &skiftv1.DropNodeOp{
+		Node: g.gateRef, Reason: skiftv1.DropReason_DROP_REASON_NOT_VIABLE, Detail: "the spec says no",
+	}}})
+}
+
+// waitingAtMerge is a run on the fixture's node, waiting on a merge gate
+// filed in skift, whose implement attempts say how the work went.
+func (g *gateFixture) waitingAtMerge(ctx context.Context) *runs {
+	GinkgoHelper()
+	r := openRun(ctx, g.nodeRef, g.nodeID)
+	r.closeGatherContext(ctx, "sha256:"+strings.Repeat("a", 64))
+	r.fail(ctx, "implement", 1)
+	sr := r.start(ctx, "merge", millv1.StepKind_STEP_KIND_GATE)
+	g.fileGate(ctx, r.run.GetId(), "merge", "Merge the pull request for "+g.nodeRef+"?")
+	r.wait(ctx, g.gateID, sr)
+	return r
+}
+
 // skiftProject is the project the CLI specs file their nodes in.
 const skiftProject = "millcli"
 

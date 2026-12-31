@@ -86,6 +86,10 @@ a person completes a gate. `explain` names it and gives its title. Say what
 you think should happen — comment on the gate in skift if you can reach
 it — and stop. Do not try to unblock the run yourself.
 
+A `stopped` run can be a person's turn too. One sent back with `rerun` stays
+blocked by the gate it was waiting on until a person completes that gate, and
+`explain` names it.
+
 `parked` means the circuit breaker tripped: a step used its retries, or the
 mill refused to guess. `explain` carries `parked_reason`.
 

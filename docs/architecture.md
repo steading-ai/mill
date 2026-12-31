@@ -155,7 +155,7 @@ A push this fresh can still outrun the forge: right after catch-up pushes, the f
 
 ### Gate steps
 
-If the run's `gate_node_id` is already set for this step — this is a resume — read the gate node instead of filing one: `done` closes the existing step run with `gate` evidence and the gate's result. A dropped gate is a denial: the step's `deny_result` goes on the node as a comment, the run fails, the lease is released with reason `gate`, and the node stays open. Mill does not complete it, because a dropped gate never satisfies the edge out of it and skift does not complete a node past one. A gate is filed once.
+If the run's `gate_node_id` is already set for this step — this is a resume — read the gate node instead of filing one: `done` closes the existing step run with `gate` evidence and the gate's result. A dropped gate is a denial: the step's `deny_result` goes on the node as a comment, the run fails, the lease is released with reason `gate`, and the node stays open. Mill does not complete it, because a dropped gate never satisfies the edge out of it and skift does not complete a node past one. A gate is filed once per attempt at its step.
 
 Otherwise, build the gate node from the step's `ask` template and the run's artifacts. Evaluate `auto` over prior evidence and the run's `tier`: if it holds, record an auto-approval and continue. If not, three writes in this order: `ApplyPatch` creates the gate node as a child of this node with a `blocks` edge into it and returns its id; the store records `gate_node_id` and marks the run `waiting`; `Release` ends the lease with reason `gate`. Then return to `ClaimNext`. Post any unposted usage before the release, because the release ends the lease `ReportUsage` needs.
 

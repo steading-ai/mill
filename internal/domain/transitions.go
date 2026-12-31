@@ -35,8 +35,10 @@ import (
 // each land while the run has not yet chosen a workflow, and only the next
 // claim returns it to running.
 //
-// One write is deliberately not governed by this table: SetLease, the
-// takeover a new claim performs. The proto and docs/ledger.md Invariant 9
+// Two writes are deliberately not governed by this table. One is Rerun, which
+// moves a waiting or a failed run to stopped. A person makes that move and no
+// worker may, so an edge here would only let a worker's ReleaseLease through.
+// The other is SetLease, the takeover a new claim performs. The proto and docs/ledger.md Invariant 9
 // give it its own admission rule — running with an expired lease, waiting,
 // parked, or done with the node still open — because it is the write that
 // changes what later writes are fenced by. The store owns that rule; see

@@ -91,10 +91,13 @@ RETURNING *;
 -- state Invariant 9 admits a claim on — status stopped, exactly like a
 -- cancel or a drain's boundary release, since nothing holds it either.
 -- ended_at is nulled because runs_terminal_has_ended ties it to the status,
--- and the gate and the park reason go with the ending they belonged to.
+-- and the gate and the park reason go with the ending they belonged to. A
+-- rerun of a live run whose gate step is in the span lands here too.
+-- worker_ref stays: the last worker's host still holds the workspace, and the
+-- sweep there is what ends the run if its node closes before the next claim.
 -- name: ReopenRun :one
 UPDATE runs
-SET status = 'stopped', ended_at = NULL, lease_id = NULL, worker_ref = '',
+SET status = 'stopped', ended_at = NULL, lease_id = NULL,
     cancel_requested = false, gate_node_id = NULL, parked_reason = NULL
 WHERE id = $1
 RETURNING *;

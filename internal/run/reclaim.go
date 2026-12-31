@@ -11,7 +11,7 @@ import (
 // Resumable is one of this worker's own runs left in a shape it can pick
 // back up before the next ClaimNext (docs/architecture.md §"Failure and
 // stop", "Stop.", mill#44): either an aborted attempt (a kill) or a run left
-// `stopped` (a drain's boundary release, a cancel, or a shutdown).
+// `stopped` (a drain's boundary release, a cancel, a shutdown, or a rerun).
 type Resumable struct {
 	// RunID is the run's id, for Inspect.
 	RunID string
@@ -25,6 +25,10 @@ type Resumable struct {
 
 // Resumable lists this worker's own live runs left in either shape a stop
 // can leave one in, oldest updated first.
+//
+// A run a person sent back from a gate is listed while its old gate still
+// blocks the node. The claim by name is refused then, and the refusal, which
+// names the gate, is logged once a start (Worker.reclaim).
 //
 // A run left `running` under this worker_ref by a crash — not aborted, and
 // still holding its lease, since nothing releases it — is not a candidate

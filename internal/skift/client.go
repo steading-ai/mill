@@ -214,6 +214,23 @@ func (c *Client) Explain(ctx context.Context, ref string) ([]string, error) {
 	return reasons, nil
 }
 
+// BlockingGate is a gate that keeps a node out of the ready set, or nil when
+// none does. It is skift's answer and not the ledger's, because a gate the
+// ledger has stopped waiting on blocks the node until a person completes it,
+// and one a person dropped until its edge is removed.
+func (c *Client) BlockingGate(ctx context.Context, ref string) (*skiftv1.Node, error) {
+	res, err := c.graph.Explain(ctx, &skiftv1.ExplainRequest{Project: c.project, Node: ref})
+	if err != nil {
+		return nil, wrap("skift: explain "+ref, err)
+	}
+	for _, reason := range res.GetReasons() {
+		if blocked := reason.GetBlocked(); blocked.GetGate() {
+			return blocked.GetBlocker(), nil
+		}
+	}
+	return nil, nil
+}
+
 // describe renders one readiness reason as a sentence.
 func describe(reason *skiftv1.Reason) string {
 	switch r := reason.GetReason().(type) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"text/template"
 	"time"
@@ -401,7 +402,7 @@ var errAborted = errors.New("run: aborted")
 // file is fileGate's three writes, so that everything they can go wrong with
 // is one error to classify.
 func (r *Runner) file(ctx context.Context, s *state, step *millv1.Step, sr *millv1.StepRun, detail *millv1.InspectResponse) error {
-	gate, err := r.findFiledGate(ctx, s, step)
+	gate, err := r.findFiledGate(ctx, s, step, detail)
 	if err != nil {
 		return err
 	}
@@ -416,7 +417,7 @@ func (r *Runner) file(ctx context.Context, s *state, step *millv1.Step, sr *mill
 				Title:  ask.title,
 				Body:   ask.body,
 				Blocks: s.node.GetReference(),
-				Labels: skift.GateLabels(s.run.GetId(), step.GetName()),
+				Labels: append(skift.GateLabels(s.run.GetId(), step.GetName()), skift.AttemptLabel(sr.GetAttempt())),
 			})
 		if err != nil {
 			return err
@@ -560,6 +561,11 @@ func (r *Runner) askNow(ctx context.Context, s *state, gate *skiftv1.Node) error
 		return err
 	}
 	s.run = leased.GetRun()
+	// The run held no lease while the question was up, so a rerun may have
+	// sent the work back in the meantime and paid for its attempts.
+	if err := r.restoreRetried(ctx, s); err != nil {
+		return err
+	}
 	r.printf("  gate %s answered at the terminal: %s\n", gate.GetReference(), decision(approved))
 	return errAnswered
 }
@@ -591,13 +597,26 @@ var errWithdrawn = errors.New("run: the gate's question was withdrawn")
 // second way for a gate to close; the run is marked waiting, the lease goes
 // back, and the ordinary resume branch reads the answer on the next claim.
 //
+// A gate asked about work that has since been superseded is not this
+// step's, answered or not. The gate carries the number of the attempt that
+// filed it, and attempts only count up, so every gate up to the newest
+// superseded attempt was asked before the redo and every gate after it since.
+// The attempt that filed a gate need not be superseded itself: one that died
+// before the ledger heard of its gate is `aborted`, and a later attempt
+// waited on it.
+//
 // Nothing else in the loop reads skift to decide what to write. This does,
 // and the reason is written into docs/ledger.md §Resume beside it.
-func (r *Runner) findFiledGate(ctx context.Context, s *state, step *millv1.Step) (*skiftv1.Node, error) {
+func (r *Runner) findFiledGate(ctx context.Context, s *state, step *millv1.Step, detail *millv1.InspectResponse) (*skiftv1.Node, error) {
 	gates, err := s.skift.Gates(ctx, s.node.GetReference(),
 		skift.GateLabels(s.run.GetId(), step.GetName())...)
 	if err != nil {
 		return nil, err
+	}
+	if redone := lastSuperseded(detail, step.GetName()); redone > 0 {
+		gates = slices.DeleteFunc(gates, func(gate *skiftv1.Node) bool {
+			return skift.GateAttempt(gate) <= redone
+		})
 	}
 	if len(gates) == 0 {
 		return nil, nil
@@ -887,6 +906,19 @@ func latestStepRun(detail *millv1.InspectResponse, name string) *millv1.StepRun 
 		}
 	}
 	return latest
+}
+
+// lastSuperseded is the number of the newest superseded attempt at a step,
+// or 0 when none is.
+func lastSuperseded(detail *millv1.InspectResponse, name string) int64 {
+	var last int64
+	for _, d := range detail.GetSteps() {
+		sr := d.GetStepRun()
+		if sr.GetStepName() == name && sr.GetStatus() == millv1.StepRunStatus_STEP_RUN_STATUS_SUPERSEDED {
+			last = max(last, sr.GetAttempt())
+		}
+	}
+	return last
 }
 
 // decision renders an answer for the run's output.

@@ -266,6 +266,23 @@ var _ = Describe("mill mcp", Label(testsupport.DBLabel), func() {
 		Expect(lines).To(ConsistOf(ContainSubstring("text Hello, world!")))
 	})
 
+	It("tells an agent that sent a run back which gate a person has to complete", func() {
+		g := skiftNode(ctx)
+		r := g.waitingAtMerge(ctx)
+		s := mcp(ctx, "--socket", r.mill.socket, "--skift-socket", g.service.Socket)
+		s.call("initialize", nil)
+
+		answer := s.tool("rerun", map[string]any{"run": g.nodeRef, "from": "implement"})
+		Expect(answer).To(HaveKeyWithValue("gate", g.gateRef))
+		Expect(answer).To(HaveKeyWithValue("what_happens", ContainSubstring("next, complete gate "+g.gateRef)))
+
+		answer = s.tool("explain", map[string]any{"run": g.nodeRef})
+		Expect(answer).To(HaveKeyWithValue("status", "stopped"))
+		Expect(answer).To(HaveKeyWithValue("gate", g.gateRef))
+		Expect(answer).To(HaveKeyWithValue("gate_title", g.title))
+		Expect(answer).To(HaveKeyWithValue("waiting_on", HavePrefix("a human to complete gate "+g.gateRef)))
+	})
+
 	It("A thicket agent can say why a run is stuck", func() {
 		By("given a run parked after three review rounds")
 		g := skiftNode(ctx)

@@ -1192,7 +1192,7 @@ type RerunResult struct {
 	// workflow order.
 	Superseded []*millv1.StepRun
 	// Reopened says the run had ended and is live again. Only a `failed`
-	// run is reopened; every other rerun leaves the run's own row alone.
+	// run is reopened.
 	Reopened bool
 }
 
@@ -1221,6 +1221,15 @@ type RerunResult struct {
 // ending it left are cleared. `abandoned` is not reopened: a later
 // generation has taken the node, and reviving the old one would put two
 // live runs on it.
+//
+// A run with a filed gate is taken off it, because the attempt that asked
+// is in the span: its answer has nothing left to close, and the redone gate
+// step asks again. That is a `waiting` run, or one a worker claimed to read
+// the answer and stopped before it did. A `parked` run keeps its gate, which
+// is the breaker's: the next claim reads that one before it runs anything.
+// A parked run a worker claimed and stopped before it read that gate is
+// `stopped`, not `parked`, and loses the gate too: the next claim would not
+// read it as the breaker's, and a run still holding it cannot park again.
 func (s *Store) Rerun(ctx context.Context, runID, fromStep, requestedBy, reason string) (*RerunResult, error) {
 	if reason == "" {
 		reason = "rerun"
@@ -1286,6 +1295,12 @@ func (s *Store) Rerun(ctx context.Context, runID, fromStep, requestedBy, reason 
 		}
 		sortBySpan(superseded, span)
 		reopened := state.status == "failed"
+		asked := row.GateNodeID != nil && (state.status == "waiting" || state.status == "stopped")
+		if asked {
+			if row, err = q.ReopenRun(ctx, runID); err != nil {
+				return fmt.Errorf("take the gate off run %s: %w", runID, err)
+			}
+		}
 		if reopened {
 			if err := noLiveRun(ctx, q, row); err != nil {
 				return err

@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"google.golang.org/protobuf/types/known/structpb"
 
@@ -229,6 +231,28 @@ func (c *Client) Artifacts(ctx context.Context, ref string) ([]*skiftv1.Artifact
 // gate it filed before it crashed.
 func GateLabels(runID, step string) []string {
 	return []string{GateLabel, RunLabel(runID), StepLabel(step)}
+}
+
+// AttemptLabel names the attempt at a gate step that filed the gate. It is
+// not one of [GateLabels], because a gate is searched for by an attempt
+// later than the one that filed it.
+func AttemptLabel(attempt int64) string {
+	return attemptLabelPrefix + strconv.FormatInt(attempt, 10)
+}
+
+const attemptLabelPrefix = "mill-attempt-"
+
+// GateAttempt is the attempt a gate says filed it, or 0 for a gate that does
+// not say: one a mill older than [AttemptLabel] filed.
+func GateAttempt(gate *skiftv1.Node) int64 {
+	for _, label := range gate.GetLabels() {
+		if n, ok := strings.CutPrefix(label, attemptLabelPrefix); ok {
+			if attempt, err := strconv.ParseInt(n, 10, 64); err == nil {
+				return attempt
+			}
+		}
+	}
+	return 0
 }
 
 // RunLabel names the run a gate belongs to.

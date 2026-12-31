@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"text/tabwriter"
@@ -45,6 +46,11 @@ the same branch, resuming the same sessions.
 "mill restart" is the other verb: a new generation with new session ids,
 which throws the run's work away. This keeps it.
 
+A run waiting on a gate stops waiting on it. When it gets back to that step
+it asks again, unless the gate has an auto policy and the redone work meets
+it. The old gate still blocks the node until you complete it, so rerun first
+and complete it second. The gate to complete is printed.
+
 A run that failed is reopened by the same act, because a rerun is a person
 overruling the ending. A run a later generation has replaced is not: use
 "mill restart" on the node instead.
@@ -63,6 +69,7 @@ has.`,
 	f := cmd.Flags()
 	f.StringVar(&opts.socket, "socket", defaultSocketPath(), "path of the service's unix socket (default: $"+socketEnv+")")
 	f.StringVar(&from, "from", "", "the step to redo from; every step from it through the current one is superseded")
+	opts.skiftAt.bind(f)
 	f.StringVar(&opts.reason, "reason", "", "why, recorded on the run's audit trail")
 	return cmd
 }
@@ -83,12 +90,40 @@ func runRerun(cmd *cobra.Command, opts readOptions, reference, from string) erro
 	if err != nil {
 		return fmt.Errorf("rerun %s: %w", reference, err)
 	}
-	return printRerun(cmd, row, from, res.Msg)
+	return printRerun(cmd, row, from, res.Msg, nextForGate(cmd.Context(), skiftFor(opts), row))
 }
 
-// printRerun says what was superseded, one line per attempt, and where the
-// run stands now. The attempts are the whole of what a rerun did.
-func printRerun(cmd *cobra.Command, row *millv1.Run, from string, done *millv1.RerunResponse) error {
+// rerunGate is what a person still owes a rerun: the gate that keeps the
+// node from being claimed, and what to do about it. The zero value is a node
+// nothing blocks.
+type rerunGate struct {
+	// Gate is its skift reference, or its id when skift could not be asked.
+	Gate string
+	// Next is the sentence that says what to do.
+	Next string
+}
+
+// nextForGate asks skift what blocks the node now that the run is sent back.
+// before is the run as it was, which still names the gate it waited on: that
+// is all there is to go by when skift cannot be reached.
+func nextForGate(ctx context.Context, gates gates, before *millv1.Run) rerunGate {
+	gate, err := gates.blocking(ctx, before.GetNodeRef())
+	switch {
+	case err == nil && gate == nil, err != nil && before.GetGateNodeId() == "":
+		return rerunGate{}
+	case err != nil:
+		return rerunGate{Gate: before.GetGateNodeId(), Next: fmt.Sprintf(
+			"skift could not be reached: complete the gate filed on %s, if it is still open, so a worker can claim the node",
+			before.GetNodeRef())}
+	default:
+		return rerunGate{Gate: gate.GetReference(), Next: fmt.Sprintf(
+			"next, %s, so a worker can claim %s", unblocking(gate), before.GetNodeRef())}
+	}
+}
+
+// printRerun says what was superseded, one line per attempt, where the run
+// stands now, and what a person has to do before it moves.
+func printRerun(cmd *cobra.Command, row *millv1.Run, from string, done *millv1.RerunResponse, gate rerunGate) error {
 	out := cmd.OutOrStdout()
 	_, _ = fmt.Fprintf(out, "rerun %s run %s from %s through %s\n",
 		row.GetNodeRef(), row.GetId(), from, done.GetThroughStep())
@@ -108,6 +143,9 @@ func printRerun(cmd *cobra.Command, row *millv1.Run, from string, done *millv1.R
 	_, _ = fmt.Fprintf(out,
 		"\n%s is resumable at %s in generation %d; the sessions and the branch are kept\n",
 		row.GetNodeRef(), from, done.GetRun().GetGeneration())
+	if gate.Next != "" {
+		_, _ = fmt.Fprintln(out, gate.Next)
+	}
 	return nil
 }
 
@@ -121,13 +159,16 @@ func rerunSteps(done *millv1.RerunResponse) []string {
 	return names
 }
 
-// rerunSummary is the line a session reads: what was undone, and where the
-// run now stands.
-func rerunSummary(from string, done *millv1.RerunResponse) string {
+// rerunSummary is the line a session reads: what was undone, where the run
+// now stands, and what a person has to do before it moves.
+func rerunSummary(from string, done *millv1.RerunResponse, gate rerunGate) string {
 	summary := fmt.Sprintf("superseded %s; resumable at %s in generation %d",
 		strings.Join(rerunSteps(done), ", "), from, done.GetRun().GetGeneration())
 	if done.GetReopened() {
 		summary += "; the run had ended and is live again"
+	}
+	if gate.Next != "" {
+		summary += "; " + gate.Next
 	}
 	return summary
 }

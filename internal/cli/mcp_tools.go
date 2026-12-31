@@ -163,7 +163,9 @@ ended, and what it cost. ` + runIdiom + `
 			description: `Say what step a run is on, why that step is open, what evidence would close
 it, how many attempts it has used against its retries, and what it is
 waiting on. A waiting or parked run is blocked on a skift gate: the gate's
-reference and title are named, and only a person can answer it. ` + runIdiom + `
+reference and title are named, and only a person can answer it. So is a
+stopped run a person sent back, until they complete the gate it was waiting
+on. ` + runIdiom + `
 
 This is the tool to reach for when asked why a run is stuck. It returns no
 transcript content; the ledger holds none.`,
@@ -369,7 +371,10 @@ superseded attempts stay in the ledger with the evidence they produced; they
 close nothing, which is what moves the run backwards.
 
 This keeps the generation, the branch and the sessions. Restart, which
-replaces all three, is not offered here. A run a worker is still holding is
+replaces all three, is not offered here. A run sent back from a gate asks
+again when it gets back to that step, unless the gate's auto policy holds for
+the redone work. The old gate blocks the node until a person completes it:
+"gate" names it. A run a worker is still holding is
 refused naming the holder; cancel it first. Needs the operator role. ` + runIdiom,
 			schema: objectSchema(map[string]any{
 				"run":    stringProp("The run, by node reference or run id."),
@@ -400,15 +405,20 @@ refused naming the holder; cancel it first. Needs the operator role. ` + runIdio
 				if err != nil {
 					return nil, err
 				}
-				return map[string]any{
+				gate := nextForGate(ctx, skiftFor(s.opts), row)
+				answer := map[string]any{
 					"run":          row.GetId(),
 					"node":         row.GetNodeRef(),
 					"from":         args.From,
 					"through":      res.Msg.GetThroughStep(),
 					"generation":   res.Msg.GetRun().GetGeneration(),
 					"superseded":   rerunSteps(res.Msg),
-					"what_happens": rerunSummary(args.From, res.Msg),
-				}, nil
+					"what_happens": rerunSummary(args.From, res.Msg, gate),
+				}
+				if gate.Gate != "" {
+					answer["gate"] = gate.Gate
+				}
+				return answer, nil
 			},
 		},
 		{

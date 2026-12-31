@@ -273,12 +273,31 @@ millcli#1 run 01M20W6CBS8NX5QRG9XPYTD21P is waiting
   waiting   a human to answer gate millcli#2
 ```
 
+A run sent back with `mill rerun` is `stopped`, and the gate it was waiting on
+still blocks its node until a person completes it. `explain` asks skift and
+names that gate too:
+
+```
+$ mill explain millcli#1
+millcli#1 run 01M20W6CBS8NX5QRG9XPYTD21P is stopped
+  step      implement (skill) superseded
+  evidence  artifact would close it
+  attempts  0 of 3 retries
+  gate      millcli#2
+  ask       Merge !412 for millcli#1?
+  waiting   a human to complete gate millcli#2, then a worker to resume at step implement
+```
+
+`attempts` counts what the circuit breaker counts: every attempt since a person
+last paid for more, by answering a park gate or with a `rerun`. `status` reads
+only the ledger, so it shows such a run as `stopped` and names no gate.
+
 Resolving the gate's reference and title needs skift: `--skift-socket` (or
-`--skift-address`) and `--project`, or `$SKIFT_SOCKET` (or `$SKIFT_ADDRESS`) and
-`$SKIFT_PROJECT`. Without them, or when skift does not answer within five
-seconds, the gate's id is printed and nothing else is lost. Settings that name
-two skifts are different: `explain` refuses to run until one is dropped
-(§Configuration).
+`--skift-address`), or `$SKIFT_SOCKET` (or `$SKIFT_ADDRESS`). Without them, or
+when skift does not answer within five seconds, the gate's id is printed and
+nothing else is lost. A `stopped` run has no id to print, so its `waiting` line
+says skift could not be asked. Settings that name two skifts are different:
+`explain` refuses to run until one is dropped (§Configuration).
 
 ## logs
 
@@ -866,7 +885,7 @@ that asked.
 A run that **failed** is reopened by the same act. Failure is terminal to the
 run loop, but a rerun on one is a person overruling the ending, and a span
 superseded on a run no claim can take over would strand the node; so the run
-goes back to `running` holding no lease — the state Invariant 9 admits a
+goes back to `stopped` holding no lease — the state Invariant 9 admits a
 claim on — and the gate and the park reason of the ending it left are
 cleared:
 
@@ -882,6 +901,33 @@ mill#18 had ended failed and is live again
 
 mill#18 is resumable at implement in generation 1; the sessions and the branch are kept
 ```
+
+A run **waiting on a gate** is how a person sends work back: the gate is
+taken off the run, and when the run reaches the gate step again it files a new
+one about the redone work, on the same branch and the same pull request. A
+gate with an `auto` policy is the exception: when the policy holds for the
+redone work, the gate closes without asking, as it would have the first time
+([prd.md](prd.md) R-21). The old gate stays in skift, and mill never completes
+a gate, so one still open blocks the node until a person completes it. `rerun`
+names it on its last line, and so does `explain` for as long as it is open:
+
+```
+next, complete gate mill#21, so a worker can claim mill#18
+```
+
+Do not drop it: a dropped
+gate cannot be completed, and it blocks the node until someone removes its
+`blocks` edge. Rerun first and complete it second: after the rerun, completing
+it approves nothing, but a worker that sees the answer before the rerun acts
+on it. A run the circuit breaker **parked** keeps its gate.
+
+A rerun gives the step it names, and every step after it, a fresh set of
+`retries`, as answering a park gate gives the parked step one. A workflow's own
+`revise` does not.
+
+Naming the gate needs skift, under the same settings as [explain](#explain).
+When skift cannot be reached, `rerun` still does its work, and says there may be
+a gate to complete.
 
 Two refusals. An `abandoned` run is refused: a later generation has taken the
 node, so reviving this one would put two live runs on it
@@ -1373,7 +1419,7 @@ the file's key included: `--skift-address=` ignores `$SKIFT_ADDRESS`, and
 `--skift-socket=` leaves the address, or the default socket when there is none.
 
 Every command that dials skift refuses: `run`, `work`, `serve --work`,
-`restart`, `sweep`, `explain`, `doctor` and `mcp`, which exits before it serves a tool.
+`restart`, `rerun`, `sweep`, `explain`, `doctor` and `mcp`, which exits before it serves a tool.
 
 skift's own CLI settles them differently: there an address from any source
 beats a socket from any other, an explicit `--socket` included
