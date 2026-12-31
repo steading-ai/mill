@@ -129,6 +129,70 @@ var _ = Describe("mill rerun", Label(testsupport.DBLabel), func() {
 			"a rerun keeps the generation; restart is what opens a new one")
 	})
 
+	Describe("a run waiting on a gate", func() {
+		var g *gateFixture
+		var r *runs
+		var atSkift []string
+
+		BeforeEach(func() {
+			g = skiftNode(ctx)
+			r = g.waitingAtMerge(ctx)
+			atSkift = []string{"--skift-socket", g.service.Socket}
+		})
+		rerun := func(at ...string) string {
+			GinkgoHelper()
+			return r.cli(ctx, append([]string{"rerun", g.nodeRef, "--from", "implement"}, at...)...)
+		}
+		explained := func() string {
+			GinkgoHelper()
+			return r.cli(ctx, append([]string{"explain", g.nodeRef}, atSkift...)...)
+		}
+
+		It("names the old gate to complete, and so does explain until it is completed", func() {
+			Expect(rerun(atSkift...)).To(ContainSubstring(
+				"next, complete gate " + g.gateRef + ", so a worker can claim " + g.nodeRef))
+
+			out := explained()
+			Expect(out).To(ContainSubstring("is stopped"))
+			Expect(out).To(ContainSubstring("gate      " + g.gateRef))
+			Expect(out).To(ContainSubstring("ask       " + g.title))
+			Expect(out).To(ContainSubstring(
+				"waiting   a human to complete gate " + g.gateRef + ", then a worker to resume at step implement"))
+
+			g.complete(ctx)
+			out = explained()
+			Expect(out).NotTo(ContainSubstring(g.gateRef))
+			Expect(out).To(ContainSubstring("waiting   a worker to claim the node and resume at step implement\n"))
+		})
+
+		It("says nothing of a gate completed before the rerun", func() {
+			g.complete(ctx)
+			out := rerun(atSkift...)
+			Expect(out).To(HaveSuffix("the sessions and the branch are kept\n"), out)
+		})
+
+		It("says a dropped gate still blocks the node, and what lifts it", func() {
+			g.drop(ctx)
+			Expect(rerun(atSkift...)).To(ContainSubstring(
+				"next, remove the blocks edge from gate " + g.gateRef + ", which was dropped, so a worker can claim " + g.nodeRef))
+			Expect(explained()).To(ContainSubstring("a human to remove the blocks edge from gate " + g.gateRef))
+		})
+
+		It("says there may be a gate to complete when skift cannot be reached", func() {
+			Expect(rerun()).To(ContainSubstring(
+				"skift could not be reached: complete the gate filed on " + g.nodeRef + ", if it is still open"))
+			Expect(r.cli(ctx, "explain", g.nodeRef)).To(ContainSubstring(
+				"resume at step implement (skift could not be asked whether a gate still blocks the node)"))
+		})
+
+		It("counts the attempts since the rerun, as the circuit breaker does", func() {
+			Expect(explained()).To(ContainSubstring("step      implement (skill) failed"))
+			Expect(explained()).To(ContainSubstring("attempts  1 of 3 retries"))
+			rerun(atSkift...)
+			Expect(explained()).To(ContainSubstring("attempts  0 of 3 retries"))
+		})
+	})
+
 	It("refuses a run a worker is still holding, naming the holder", func() {
 		// A run that has not parked still holds the lease of the claim that
 		// opened it, and the worker holding it is in the middle of a step.

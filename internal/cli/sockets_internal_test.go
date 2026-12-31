@@ -303,6 +303,7 @@ var _ = Describe("Where skift is, socket or address", Label("unit"), func() {
 		Entry("restart", "restart", "#1"),
 		Entry("sweep", "sweep"),
 		Entry("explain", "explain", "#1"),
+		Entry("rerun", "rerun", "#1", "--from", "implement"),
 		Entry("doctor", "doctor"),
 		Entry("mcp", "mcp"),
 	)
@@ -329,7 +330,7 @@ var _ = Describe("Where skift is, socket or address", Label("unit"), func() {
 			Expect(stdout.String() + stderr.String()).NotTo(ContainSubstring("hunter2"))
 		},
 		Entry("work", "work"), Entry("serve", "serve"), Entry("run", "run"), Entry("restart", "restart"),
-		Entry("sweep", "sweep"), Entry("explain", "explain"), Entry("doctor", "doctor"), Entry("mcp", "mcp"),
+		Entry("sweep", "sweep"), Entry("explain", "explain"), Entry("rerun", "rerun"), Entry("doctor", "doctor"), Entry("mcp", "mcp"),
 	)
 
 	It("says which skift a restart is on", func() {
@@ -384,7 +385,7 @@ var _ = Describe("Resolving a gate through a skift that never answers", Label("u
 		DeferCleanup(server.Close)
 		DeferCleanup(func() { close(release) })
 
-		reference, title := skiftFor(readOptions{skiftAt: skiftTarget{address: server.URL}, project: "mill"})(ctx, "mill#1", "run", "gate-id")
+		reference, title := skiftFor(readOptions{skiftAt: skiftTarget{address: server.URL}, project: "mill"}).filed(ctx, "mill#1", "run", "gate-id")
 		Expect(reference).To(Equal("gate-id"))
 		Expect(title).To(BeEmpty())
 	}, SpecTimeout(2*gateLookupTimeout))

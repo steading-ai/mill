@@ -20,6 +20,8 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	skiftv1 "github.com/steading-ai/skift/gen/skift/v1"
+
 	harnessv1 "github.com/steading-ai/mill/gen/harness/v1"
 	millv1 "github.com/steading-ai/mill/gen/mill/v1"
 	"github.com/steading-ai/mill/gen/mill/v1/millv1connect"
@@ -698,11 +700,12 @@ type Explanation struct {
 	Exit       string `json:"exit,omitempty"`
 	// Evidence is the kind that would close the step.
 	Evidence string `json:"evidence,omitempty"`
-	// Attempts is how many attempts this step has used, of Retries.
+	// Attempts is how many attempts this step has used, of Retries, counted
+	// as the circuit breaker counts them: since a person last paid for more.
 	Attempts int64 `json:"attempts_used"`
 	Retries  int64 `json:"retries"`
-	// Gate is the skift node a waiting or parked run is blocked on, and
-	// GateTitle its ask.
+	// Gate is the skift node a waiting or parked run is blocked on, or the
+	// one that still blocks a stopped run's node, and GateTitle its ask.
 	Gate      string `json:"gate,omitempty"`
 	GateTitle string `json:"gate_title,omitempty"`
 	// ParkedReason says what tripped the circuit breaker, for a parked run.
@@ -720,7 +723,9 @@ func newExplainCommand() *cobra.Command {
 it, how many attempts it has used, and what it is waiting on.
 
 A waiting or parked run is blocked on a skift gate: its reference and its
-title are printed, and answering it in skift is what lets the run go on.
+title are printed, and answering it in skift is what lets the run go on. A
+run sent back with "mill rerun" is stopped, and the gate it was waiting on
+still blocks its node: that gate is named too, when skift can be reached.
 Nothing a session said appears here; the ledger holds none of it.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -760,13 +765,15 @@ func runExplain(cmd *cobra.Command, opts readOptions, reference string) error {
 	return nil
 }
 
-// gates resolves the gate a run is blocked on to what a human would call it.
-// It is a function so `mill explain` works with no skift at all: an
-// unreachable service costs the gate's reference and title and nothing else.
-type gates func(ctx context.Context, nodeRef, runID, gateNodeID string) (reference, title string)
+// gates answers what a run's gates are to a human. An unreachable skift costs
+// `mill explain` the gate's reference and title and nothing else.
+type gates struct {
+	client  *skift.Client
+	dialErr error
+}
 
 // explain builds the explanation both faces render.
-func explain(ctx context.Context, store millv1connect.StoreServiceClient, gate gates, reference string) (*Explanation, error) {
+func explain(ctx context.Context, store millv1connect.StoreServiceClient, gates gates, reference string) (*Explanation, error) {
 	detail, err := inspected(ctx, store, "explain", reference)
 	if err != nil {
 		return nil, err
@@ -777,9 +784,14 @@ func explain(ctx context.Context, store millv1connect.StoreServiceClient, gate g
 		Run:          run.GetId(),
 		Status:       runStatusName(run.GetStatus()),
 		Step:         detail.GetSummary().GetCurrentStep(),
-		Attempts:     detail.GetSummary().GetCurrentAttempt(),
 		ParkedReason: parkedReasonName(run.GetParkedReason()),
 	}
+
+	history, err := store.History(ctx, connect.NewRequest(&millv1.HistoryRequest{Id: run.GetId()}))
+	if err != nil {
+		return nil, fmt.Errorf("explain %s: %w", reference, err)
+	}
+	explanation.Attempts = runpkg.AttemptsUsed(history.Msg.GetEvents(), detail, explanation.Step)
 
 	// The step the run is on, as the workflow defines it: what closes it and
 	// how many attempts it is allowed before the breaker trips.
@@ -794,13 +806,30 @@ func explain(ctx context.Context, store millv1connect.StoreServiceClient, gate g
 		explanation.Exit = exitText(latest.GetStepRun().GetExit())
 	}
 	if run.GetGateNodeId() != "" {
-		explanation.Gate = run.GetGateNodeId()
-		if gate != nil {
-			explanation.Gate, explanation.GateTitle = gate(ctx, run.GetNodeRef(), run.GetId(), run.GetGateNodeId())
-		}
+		explanation.Gate, explanation.GateTitle = gates.filed(ctx, run.GetNodeRef(), run.GetId(), run.GetGateNodeId())
 	}
 	explanation.Waiting = waitingOn(explanation, run, detail)
+	// The ledger does not say what blocks a stopped run's node, so skift is
+	// asked.
+	if run.GetStatus() == millv1.RunStatus_RUN_STATUS_STOPPED {
+		switch gate, err := gates.blocking(ctx, run.GetNodeRef()); {
+		case err != nil:
+			explanation.Waiting += " (skift could not be asked whether a gate still blocks the node)"
+		case gate != nil:
+			explanation.Gate, explanation.GateTitle = gate.GetReference(), gate.GetTitle()
+			explanation.Waiting = "a human to " + unblocking(gate) + ", then a worker to resume at step " + explanation.Step
+		}
+	}
 	return explanation, nil
+}
+
+// unblocking is what a human does about a gate that blocks a node. A dropped
+// gate cannot be completed, and never satisfies the edge out of it.
+func unblocking(gate *skiftv1.Node) string {
+	if gate.GetStatus() == skiftv1.Status_STATUS_DROPPED {
+		return "remove the blocks edge from gate " + gate.GetReference() + ", which was dropped"
+	}
+	return "complete gate " + gate.GetReference()
 }
 
 // waitingOn is the one sentence that says why nothing is moving.
@@ -1161,31 +1190,51 @@ func addSkiftFlags(cmd *cobra.Command, opts *readOptions) {
 // or unreachable does not.
 const gateLookupTimeout = 5 * time.Second
 
-// skiftFor resolves gate nodes through skift. A gate the service cannot be
-// asked about yields its id and no title: a read tool that cannot reach
-// skift still answers everything the ledger knows.
+// skiftFor is the skift a read tool asks about gates. One it cannot reach is
+// no error here: the tool still answers everything the ledger knows.
 func skiftFor(opts readOptions) gates {
 	client, dialErr := opts.skiftAt.dial(opts.project)
-	return func(ctx context.Context, nodeRef, runID, gateNodeID string) (string, string) {
-		if dialErr != nil {
-			return gateNodeID, ""
-		}
-		ctx, cancel := context.WithTimeout(ctx, gateLookupTimeout)
-		defer cancel()
-		// A skift reference is `#7`, never an id, so a gate id is resolved
-		// the way the run loop resolves it: the gates filed on the run's own
-		// node, matched by id (docs/domain-model.md §Gate).
-		filed, err := client.Gates(ctx, nodeRef, skift.GateLabel, skift.RunLabel(runID))
-		if err != nil {
-			return gateNodeID, ""
-		}
-		for _, gate := range filed {
-			if gate.GetId() == gateNodeID {
-				return gate.GetReference(), gate.GetTitle()
-			}
-		}
+	return gates{client: client, dialErr: dialErr}
+}
+
+// of is skift scoped to a node's own project. The ledger stores references
+// qualified, so a caller who named no project still gets an answer.
+func (g gates) of(nodeRef string) *skift.Client {
+	project, _, _ := strings.Cut(nodeRef, "#")
+	return g.client.Scoped(project)
+}
+
+// filed resolves a gate the ledger recorded to its reference and title, and
+// yields the id and no title when skift cannot say.
+func (g gates) filed(ctx context.Context, nodeRef, runID, gateNodeID string) (reference, title string) {
+	if g.dialErr != nil {
 		return gateNodeID, ""
 	}
+	ctx, cancel := context.WithTimeout(ctx, gateLookupTimeout)
+	defer cancel()
+	// A skift reference is `#7`, never an id, so a gate id is resolved
+	// the way the run loop resolves it: the gates filed on the run's own
+	// node, matched by id (docs/domain-model.md §Gate).
+	filed, err := g.of(nodeRef).Gates(ctx, nodeRef, skift.GateLabel, skift.RunLabel(runID))
+	if err != nil {
+		return gateNodeID, ""
+	}
+	for _, gate := range filed {
+		if gate.GetId() == gateNodeID {
+			return gate.GetReference(), gate.GetTitle()
+		}
+	}
+	return gateNodeID, ""
+}
+
+// blocking is the gate that keeps a node from being claimed, or nil.
+func (g gates) blocking(ctx context.Context, nodeRef string) (*skiftv1.Node, error) {
+	if g.dialErr != nil {
+		return nil, g.dialErr
+	}
+	ctx, cancel := context.WithTimeout(ctx, gateLookupTimeout)
+	defer cancel()
+	return g.of(nodeRef).BlockingGate(ctx, nodeRef)
 }
 
 // elapsed is how long a run has been going, or how long it took.

@@ -369,9 +369,9 @@ A run is named by its node reference — mill#18 — or by the run id status
 prints. Views size an answer: refs is identifiers, summary is the default,
 full is everything the ledger holds.
 
-A run that is waiting or parked is blocked on a skift gate, and only a
-person can answer it: say what you think should happen, do not try to
-unblock it yourself.
+A run that is waiting or parked is blocked on a skift gate, and so is a
+stopped run whose explain names one. Only a person can answer it: say what
+you think should happen, do not try to unblock it yourself.
 
 Three tools change something. cancel stops a run's current step cleanly and
 leaves it resumable. rerun redoes a run from a named step, keeping the
