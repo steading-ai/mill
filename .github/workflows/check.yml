@@ -56,7 +56,7 @@ jobs:
 
       # Every tool comes from mise.toml, at the version a developer runs.
       # The tools are on a sticky disk, so the action caches nothing itself.
-      - uses: jdx/mise-action@v5.7.1
+      - uses: jdx/mise-action@v5.8.0
         with:
           cache: false
 
